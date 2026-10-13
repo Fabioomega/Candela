@@ -116,8 +116,8 @@ impl<'a, const N: usize> DimWalker<'a, N> {
             shape[1] = shape[0];
             shape[0] = 1;
 
-            for i in 0..N {
-                strides[i][1] = strides[i][0];
+            for s in strides.iter_mut().take(N) {
+                s[1] = s[0]
             }
 
             rank += 1;
@@ -192,9 +192,9 @@ impl<'a, const N: usize> DimWalker<'a, N> {
             counter[i] = acc % self.shape[i];
             acc /= self.shape[i];
 
-            for n in 0..N {
-                offsets[n] = offsets[n]
-                    .wrapping_add_signed(counter[i] as isize * self.strides[n][i] as isize);
+            for (n, offset) in offsets.iter_mut().enumerate() {
+                *offset =
+                    offset.wrapping_add_signed(counter[i] as isize * self.strides[n][i] as isize);
             }
         }
 

@@ -8,7 +8,9 @@ use crate::tensor::mem_formats::layout::Layout;
 use crate::tensor::mem_formats::slice::SliceRange;
 use crate::tensor::ops::capabilities::{CanMatMul, FloatLike, NumericOp};
 use crate::tensor::ops::compute_layout;
-use crate::tensor::ops::def_op::{OpKind, OpKindScalar};
+use crate::tensor::ops::def_op::{
+    Contraction, Elementwise, OpKind, OpKindScalar, Reduction, References, Transform,
+};
 use crate::tensor::shape::IntoShape;
 use crate::tensor::skeleton::{
     BakedPromise, BinaryResult, Clean, SkeletonPromise, SkeletonSlot, Tainting, UnaryResult,
@@ -225,7 +227,11 @@ where
     let input: Box<[NodeKind<T, B>; 1]> = Box::new([source.to_node()]);
     let layout = source.layout().view(shape)?.with_offset(0);
 
-    Ok(TensorPromise::with_layout(OpKind::View, input, layout))
+    Ok(TensorPromise::with_layout(
+        OpKind::References(References::View),
+        input,
+        layout,
+    ))
 }
 
 fn broadcast_impl<T, B, D>(source: &D, shape: &[usize]) -> Result<TensorPromise<T, B>, OpError>
@@ -237,7 +243,11 @@ where
     let input = Box::new([source.to_node()]);
     let layout = source.layout().broadcast(shape)?.with_offset(0);
 
-    Ok(TensorPromise::with_layout(OpKind::Broadcast, input, layout))
+    Ok(TensorPromise::with_layout(
+        OpKind::References(References::Broadcast),
+        input,
+        layout,
+    ))
 }
 
 fn reshape_impl<T, B, D>(source: &D, shape: &[usize]) -> Result<TensorPromise<T, B>, OpError>
@@ -250,7 +260,11 @@ where
     let layout = cont.graph.layout.view(shape)?.with_offset(0);
     let input = Box::new([NodeKind::Node(cont.graph)]);
 
-    Ok(TensorPromise::with_layout(OpKind::View, input, layout))
+    Ok(TensorPromise::with_layout(
+        OpKind::References(References::View),
+        input,
+        layout,
+    ))
 }
 
 fn slice_impl<T, B, D>(source: &D, range: &[SliceRange]) -> Result<TensorPromise<T, B>, OpError>
@@ -262,7 +276,11 @@ where
     let input = Box::new([source.to_node()]);
     let layout = source.layout().clone().with_offset(0).slice(range)?;
 
-    Ok(TensorPromise::with_layout(OpKind::Slice, input, layout))
+    Ok(TensorPromise::with_layout(
+        OpKind::References(References::Slice),
+        input,
+        layout,
+    ))
 }
 
 fn transpose_impl<T, B, D>(source: &D) -> TensorPromise<T, B>
@@ -274,7 +292,7 @@ where
     let input = Box::new([source.to_node()]);
     let layout = source.layout().transpose().with_offset(0);
 
-    TensorPromise::with_layout(OpKind::Transpose, input, layout)
+    TensorPromise::with_layout(OpKind::References(References::Transpose), input, layout)
 }
 
 fn transpose_axes_impl<T, B, D>(source: &D, axes: &[usize]) -> Result<TensorPromise<T, B>, OpError>
@@ -287,7 +305,7 @@ where
     let layout = source.layout().transpose_axes(axes)?.with_offset(0);
 
     Ok(TensorPromise::with_layout(
-        OpKind::TransposeAxes,
+        OpKind::References(References::TransposeAxes),
         input,
         layout,
     ))
@@ -300,7 +318,10 @@ where
     D: Operand<T, B>,
 {
     let node = source.to_node();
-    unsafe { TensorPromise::new(OpKind::AsContiguous, Box::new([node])).unwrap_unchecked() }
+    unsafe {
+        TensorPromise::new(OpKind::Transform(Transform::AsContiguous), Box::new([node]))
+            .unwrap_unchecked()
+    }
 }
 
 //////////////////////////////////////////////////////////////
@@ -313,7 +334,10 @@ where
 {
     unsafe {
         TensorPromise::new(
-            OpKind::ScalarOp(OpKindScalar::AxBy(T::MUL_NEUTRAL, rhs)),
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::AxBy(T::MUL_NEUTRAL, rhs)),
+            },
             Box::new([lhs.to_node()]),
         )
         .unwrap_unchecked()
@@ -329,7 +353,10 @@ where
 {
     unsafe {
         TensorPromise::new(
-            OpKind::ScalarOp(OpKindScalar::AxBy(T::MUL_NEUTRAL, -rhs)),
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::AxBy(T::MUL_NEUTRAL, -rhs)),
+            },
             Box::new([lhs.to_node()]),
         )
         .unwrap_unchecked()
@@ -344,7 +371,10 @@ where
 {
     unsafe {
         TensorPromise::new(
-            OpKind::ScalarOp(OpKindScalar::AxBy(rhs, T::SUM_NEUTRAL)),
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::AxBy(rhs, T::SUM_NEUTRAL)),
+            },
             Box::new([lhs.to_node()]),
         )
         .unwrap_unchecked()
@@ -363,7 +393,10 @@ where
 
     unsafe {
         TensorPromise::new(
-            OpKind::ScalarOp(OpKindScalar::AxBy(T::MUL_NEUTRAL / rhs, T::SUM_NEUTRAL)),
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::AxBy(T::MUL_NEUTRAL / rhs, T::SUM_NEUTRAL)),
+            },
             Box::new([lhs.to_node()]),
         )
         .unwrap_unchecked()
@@ -378,7 +411,10 @@ where
 {
     unsafe {
         TensorPromise::new(
-            OpKind::ScalarOp(OpKindScalar::AxBy(-T::MUL_NEUTRAL, T::SUM_NEUTRAL)),
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::AxBy(-T::MUL_NEUTRAL, T::SUM_NEUTRAL)),
+            },
             Box::new([source.to_node()]),
         )
         .unwrap_unchecked()
@@ -393,7 +429,16 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::ScalarOp(OpKindScalar::Exp), input).unwrap_unchecked() }
+    unsafe {
+        TensorPromise::new(
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::Exp),
+            },
+            input,
+        )
+        .unwrap_unchecked()
+    }
 }
 
 fn ln_impl<T, B, D>(source: &D) -> TensorPromise<T, B>
@@ -404,7 +449,16 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::ScalarOp(OpKindScalar::Ln), input).unwrap_unchecked() }
+    unsafe {
+        TensorPromise::new(
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::Ln),
+            },
+            input,
+        )
+        .unwrap_unchecked()
+    }
 }
 
 fn log2_impl<T, B, D>(source: &D) -> TensorPromise<T, B>
@@ -415,7 +469,16 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::ScalarOp(OpKindScalar::Log2), input).unwrap_unchecked() }
+    unsafe {
+        TensorPromise::new(
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::Log2),
+            },
+            input,
+        )
+        .unwrap_unchecked()
+    }
 }
 
 fn recip_impl<T, B, D>(source: &D) -> TensorPromise<T, B>
@@ -426,7 +489,16 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::ScalarOp(OpKindScalar::Recip), input).unwrap_unchecked() }
+    unsafe {
+        TensorPromise::new(
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::Recip),
+            },
+            input,
+        )
+        .unwrap_unchecked()
+    }
 }
 
 fn relu_impl<T, B, D>(source: &D) -> TensorPromise<T, B>
@@ -437,7 +509,16 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::ScalarOp(OpKindScalar::ReLU), input).unwrap_unchecked() }
+    unsafe {
+        TensorPromise::new(
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::ReLU),
+            },
+            input,
+        )
+        .unwrap_unchecked()
+    }
 }
 
 fn tanh_impl<T, B, D>(source: &D) -> TensorPromise<T, B>
@@ -448,7 +529,16 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::ScalarOp(OpKindScalar::Tanh), input).unwrap_unchecked() }
+    unsafe {
+        TensorPromise::new(
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::Tanh),
+            },
+            input,
+        )
+        .unwrap_unchecked()
+    }
 }
 
 //////////////////////////////////////////////////////////////
@@ -479,7 +569,10 @@ where
 {
     unsafe {
         TensorPromise::new(
-            OpKind::ScalarOp(OpKindScalar::AxBy(-T::MUL_NEUTRAL, lhs)),
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::ScalarOp(OpKindScalar::AxBy(-T::MUL_NEUTRAL, lhs)),
+            },
             Box::new([rhs.to_node()]),
         )
         .unwrap_unchecked()
@@ -494,10 +587,13 @@ where
 {
     unsafe {
         TensorPromise::new(
-            OpKind::FusedScalar(Box::new([
-                OpKindScalar::Recip,
-                OpKindScalar::AxBy(lhs, T::SUM_NEUTRAL),
-            ])),
+            OpKind::Elementwise {
+                arity: 1,
+                e: Elementwise::FusedScalar(Box::new([
+                    OpKindScalar::Recip,
+                    OpKindScalar::AxBy(lhs, T::SUM_NEUTRAL),
+                ])),
+            },
             Box::new([rhs.to_node()]),
         )
         .unwrap_unchecked()
@@ -521,7 +617,15 @@ where
         |l, r| (l.layout().shape() != target, r.layout().shape() != target),
         |x| broadcast_impl(x, &target),
         |x| broadcast_impl(x, &target),
-        |l1, l2| compute_layout(&OpKind::<T>::Add, &[l1, l2]),
+        |l1, l2| {
+            compute_layout(
+                &OpKind::<T>::Elementwise {
+                    arity: 2,
+                    e: Elementwise::Add,
+                },
+                &[l1, l2],
+            )
+        },
     );
 
     if let Err(err) = result {
@@ -530,7 +634,10 @@ where
 
     let (lhs_b, rhs_b, layout) = unsafe { result.unwrap_unchecked() };
     TensorPromise::with_layout(
-        OpKind::Add,
+        OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Add,
+        },
         [lhs_b.to_node(), rhs_b.to_node()].into(),
         layout,
     )
@@ -551,7 +658,15 @@ where
         |l, r| (l.layout().shape() != target, r.layout().shape() != target),
         |x| broadcast_impl(x, &target),
         |x| broadcast_impl(x, &target),
-        |l1, l2| compute_layout(&OpKind::<T>::Sub, &[l1, l2]),
+        |l1, l2| {
+            compute_layout(
+                &OpKind::<T>::Elementwise {
+                    arity: 2,
+                    e: Elementwise::Sub,
+                },
+                &[l1, l2],
+            )
+        },
     );
 
     if let Err(err) = result {
@@ -560,7 +675,10 @@ where
 
     let (lhs_b, rhs_b, layout) = unsafe { result.unwrap_unchecked() };
     TensorPromise::with_layout(
-        OpKind::Sub,
+        OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Sub,
+        },
         [lhs_b.to_node(), rhs_b.to_node()].into(),
         layout,
     )
@@ -581,7 +699,15 @@ where
         |l, r| (l.layout().shape() != target, r.layout().shape() != target),
         |x| broadcast_impl(x, &target),
         |x| broadcast_impl(x, &target),
-        |l1, l2| compute_layout(&OpKind::<T>::Mul, &[l1, l2]),
+        |l1, l2| {
+            compute_layout(
+                &OpKind::<T>::Elementwise {
+                    arity: 2,
+                    e: Elementwise::Mul,
+                },
+                &[l1, l2],
+            )
+        },
     );
 
     if let Err(err) = result {
@@ -590,7 +716,10 @@ where
 
     let (lhs_b, rhs_b, layout) = unsafe { result.unwrap_unchecked() };
     TensorPromise::with_layout(
-        OpKind::Mul,
+        OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Mul,
+        },
         [lhs_b.to_node(), rhs_b.to_node()].into(),
         layout,
     )
@@ -611,7 +740,15 @@ where
         |l, r| (l.layout().shape() != target, r.layout().shape() != target),
         |x| broadcast_impl(x, &target),
         |x| broadcast_impl(x, &target),
-        |l1, l2| compute_layout(&OpKind::<T>::Div, &[l1, l2]),
+        |l1, l2| {
+            compute_layout(
+                &OpKind::<T>::Elementwise {
+                    arity: 2,
+                    e: Elementwise::Div,
+                },
+                &[l1, l2],
+            )
+        },
     );
 
     if let Err(err) = result {
@@ -620,7 +757,10 @@ where
 
     let (lhs_b, rhs_b, layout) = unsafe { result.unwrap_unchecked() };
     TensorPromise::with_layout(
-        OpKind::Div,
+        OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Div,
+        },
         [lhs_b.to_node(), rhs_b.to_node()].into(),
         layout,
     )
@@ -661,11 +801,16 @@ where
         },
         |x| broadcast_impl(x, unsafe { &target.as_ref().unwrap_unchecked().0 }),
         |x| broadcast_impl(x, unsafe { &target.as_ref().unwrap_unchecked().1 }),
-        |l1, l2| compute_layout(&OpKind::<T>::MatMul(T::MUL_NEUTRAL), &[l1, l2]),
+        |l1, l2| {
+            compute_layout(
+                &OpKind::<T>::Contraction(Contraction::MatMul(T::MUL_NEUTRAL)),
+                &[l1, l2],
+            )
+        },
     )?;
 
     Ok(TensorPromise::with_layout(
-        OpKind::MatMul(T::MUL_NEUTRAL),
+        OpKind::Contraction(Contraction::MatMul(T::MUL_NEUTRAL)),
         [lhs_b.to_node(), rhs_b.to_node()].into(),
         layout,
     ))
@@ -727,7 +872,7 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::Sum, input).unwrap_unchecked() }
+    unsafe { TensorPromise::new(OpKind::Reduction(Reduction::Sum), input).unwrap_unchecked() }
 }
 
 fn sum_axis_impl<T, B, D>(
@@ -741,7 +886,7 @@ where
     D: Operand<T, B>,
 {
     let input = Box::new([source.to_node()]);
-    let op = OpKind::<T>::SumAxis(axis, keep_dims);
+    let op = OpKind::<T>::Reduction(Reduction::SumAxis(axis, keep_dims));
     let layout = compute_layout(&op, &[source.layout()])?;
 
     Ok(TensorPromise::with_layout(op, input, layout))
@@ -755,7 +900,7 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::Max, input).unwrap_unchecked() }
+    unsafe { TensorPromise::new(OpKind::Reduction(Reduction::Max), input).unwrap_unchecked() }
 }
 
 fn max_axis_impl<T, B, D>(
@@ -769,7 +914,7 @@ where
     D: Operand<T, B>,
 {
     let input = Box::new([source.to_node()]);
-    let op = OpKind::<T>::MaxAxis(axis, keep_dims);
+    let op = OpKind::<T>::Reduction(Reduction::MaxAxis(axis, keep_dims));
     let layout = compute_layout(&op, &[source.layout()])?;
 
     Ok(TensorPromise::with_layout(op, input, layout))
@@ -783,7 +928,7 @@ where
 {
     let input = Box::new([source.to_node()]);
 
-    unsafe { TensorPromise::new(OpKind::Mean, input).unwrap_unchecked() }
+    unsafe { TensorPromise::new(OpKind::Reduction(Reduction::Mean), input).unwrap_unchecked() }
 }
 
 fn mean_axis_impl<T, B, D>(
@@ -797,7 +942,7 @@ where
     D: Operand<T, B>,
 {
     let input = Box::new([source.to_node()]);
-    let op = OpKind::<T>::MeanAxis(axis, keep_dims);
+    let op = OpKind::<T>::Reduction(Reduction::MeanAxis(axis, keep_dims));
     let layout = compute_layout(&op, &[source.layout()])?;
 
     Ok(TensorPromise::with_layout(op, input, layout))

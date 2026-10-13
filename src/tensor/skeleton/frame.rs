@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::iter::zip;
 use std::sync::Arc;
 
@@ -240,14 +239,13 @@ impl<T: Numeric, B: Backend> BakedPromise<T, B> {
     /// # Ok::<(), candela::OpError>(())
     /// ```
     pub fn to_promise(&self) -> TensorPromise<T, B> {
-        // The promise can always be unwrapped as it's a noop
-        unsafe {
-            TensorPromise::new(
-                crate::tensor::ops::def_op::OpKind::NoOp,
-                Box::new([NodeKind::Baked(self.graph.clone())]),
-            )
-            .unwrap_unchecked()
-        }
+        TensorPromise::with_layout(
+            crate::tensor::ops::def_op::OpKind::References(
+                crate::tensor::ops::def_op::References::NoOp,
+            ),
+            Box::new([NodeKind::Baked(self.graph.clone())]),
+            self.graph.layout().clone(),
+        )
     }
 }
 

@@ -108,10 +108,7 @@ impl<T: Clone> Storage<T> {
 
     #[inline]
     pub fn is_arena_backed(&self) -> bool {
-        match self.storage {
-            StorageKind::Arena { .. } => true,
-            _ => false,
-        }
+        matches!(self.storage, StorageKind::Arena { .. })
     }
 }
 

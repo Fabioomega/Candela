@@ -78,13 +78,7 @@ fn execute_output<T: NumberLike + ComputeFor<B>, B: Backend>(
 
             debug_assert!(output.is_contiguous());
 
-            B::compute_inplace(
-                op,
-                output.mut_data().unwrap(),
-                layout,
-                &inputs_scratch,
-                *idx,
-            );
+            B::compute_inplace(op, output.mut_data().unwrap(), layout, inputs_scratch, *idx);
 
             output.into_layout(layout.clone())
         }

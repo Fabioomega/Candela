@@ -95,13 +95,14 @@ where
 {
     for case in fill_cases::<T, B, _>(&floor_cfg(), build_floor::<T, B>) {
         let m = case.skeleton.memory_report();
-        eprintln!(
-            "[overhead/run_floor] {}: allocations={} buffers={:?} peak={}B",
-            case.label,
-            m.total_number_of_allocations,
-            m.allocated_buffers_size,
-            m.peak_memory_usage
-        );
+        todo!("Memory report is not correct yet!");
+        // eprintln!(
+        //     "[overhead/run_floor] {}: allocations={} buffers={:?} peak={}B",
+        //     case.label,
+        //     m.total_number_of_allocations,
+        //     m.allocated_buffers_size,
+        //     m.peak_memory_usage
+        // );
     }
 }
 

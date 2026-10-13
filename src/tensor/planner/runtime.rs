@@ -11,7 +11,7 @@ use fx_hash::FxHashMap;
 use crate::Layout;
 use crate::tensor::backend::Backend;
 use crate::tensor::graph::NodeKind;
-use crate::tensor::ops::def_op::OpKind;
+use crate::tensor::ops::def_op::{OpKind, Transform};
 use crate::tensor::planner::{get_id, get_layout};
 
 /// A live buffer tracked during planning.
@@ -68,12 +68,7 @@ pub(crate) fn classify<T, B: Backend>(
 ) -> ExecKind {
     match op {
         // References
-        OpKind::Slice
-        | OpKind::View
-        | OpKind::Transpose
-        | OpKind::TransposeAxes
-        | OpKind::Broadcast
-        | OpKind::NoOp => match &inputs[0] {
+        OpKind::References(_) => match &inputs[0] {
             NodeKind::Node(n) => match id_slot_map.get(&n.id) {
                 Some(slot_idx) => ExecKind::ReferenceSlot {
                     slot_idx: *slot_idx,
@@ -98,94 +93,66 @@ pub(crate) fn classify<T, B: Backend>(
                 ExecKind::ReferenceEternal { input_idx: 0 }
             }
         },
-        OpKind::AsContiguous => match &inputs[0] {
-            NodeKind::Node(n) => {
-                if n.layout().is_contiguous() {
-                    match id_slot_map.get(&n.id) {
-                        Some(slot_idx) => ExecKind::ReferenceSlot {
-                            slot_idx: *slot_idx,
-                            input_idx: 0,
-                        },
-                        None => ExecKind::ReferenceEternal { input_idx: 0 },
+        OpKind::Transform(t) => match t {
+            Transform::AsContiguous => match &inputs[0] {
+                NodeKind::Node(n) => {
+                    if n.layout().is_contiguous() {
+                        match id_slot_map.get(&n.id) {
+                            Some(slot_idx) => ExecKind::ReferenceSlot {
+                                slot_idx: *slot_idx,
+                                input_idx: 0,
+                            },
+                            None => ExecKind::ReferenceEternal { input_idx: 0 },
+                        }
+                    } else {
+                        ExecKind::Allocate
                     }
-                } else {
-                    ExecKind::Allocate
                 }
-            }
-            NodeKind::Cache(c) => {
-                let n = c.get_node();
-                if n.layout().is_contiguous() {
-                    match id_slot_map.get(&n.id) {
-                        Some(slot_idx) => ExecKind::ReferenceSlot {
-                            slot_idx: *slot_idx,
-                            input_idx: 0,
-                        },
-                        None => ExecKind::ReferenceEternal { input_idx: 0 },
+                NodeKind::Cache(c) => {
+                    let n = c.get_node();
+                    if n.layout().is_contiguous() {
+                        match id_slot_map.get(&n.id) {
+                            Some(slot_idx) => ExecKind::ReferenceSlot {
+                                slot_idx: *slot_idx,
+                                input_idx: 0,
+                            },
+                            None => ExecKind::ReferenceEternal { input_idx: 0 },
+                        }
+                    } else {
+                        ExecKind::Allocate
                     }
-                } else {
-                    ExecKind::Allocate
                 }
-            }
-            NodeKind::Baked(c) => {
-                if c.layout().is_contiguous() {
-                    match id_slot_map.get(&c.id) {
-                        Some(slot_idx) => ExecKind::ReferenceSlot {
-                            slot_idx: *slot_idx,
-                            input_idx: 0,
-                        },
-                        None => ExecKind::ReferenceEternal { input_idx: 0 },
+                NodeKind::Baked(c) => {
+                    if c.layout().is_contiguous() {
+                        match id_slot_map.get(&c.id) {
+                            Some(slot_idx) => ExecKind::ReferenceSlot {
+                                slot_idx: *slot_idx,
+                                input_idx: 0,
+                            },
+                            None => ExecKind::ReferenceEternal { input_idx: 0 },
+                        }
+                    } else {
+                        ExecKind::Allocate
                     }
-                } else {
-                    ExecKind::Allocate
                 }
-            }
-            NodeKind::Edge(e) => {
-                if e.layout().is_contiguous() {
-                    ExecKind::ReferenceEternal { input_idx: 0 }
-                } else {
-                    ExecKind::Allocate
+                NodeKind::Edge(e) => {
+                    if e.layout().is_contiguous() {
+                        ExecKind::ReferenceEternal { input_idx: 0 }
+                    } else {
+                        ExecKind::Allocate
+                    }
                 }
-            }
-            NodeKind::Slot(s) => {
-                if s.layout().is_contiguous() {
-                    ExecKind::ReferenceEternal { input_idx: 0 }
-                } else {
-                    ExecKind::Allocate
+                NodeKind::Slot(s) => {
+                    if s.layout().is_contiguous() {
+                        ExecKind::ReferenceEternal { input_idx: 0 }
+                    } else {
+                        ExecKind::Allocate
+                    }
                 }
-            }
+            },
         },
         // InPlace ops
-        OpKind::ScalarOp(_) => {
-            let id = get_id(inputs[0]);
-
-            id_slot_map
-                .get(&id)
-                .filter(|&&s| {
-                    slot_is_last_read(&slots[s], op_location, output_layout.len())
-                        && get_layout(inputs[0]).is_contiguous()
-                })
-                .copied()
-                .map_or(ExecKind::Allocate, |slot_idx| ExecKind::InPlace {
-                    slot_idx,
-                    input_idx: 0,
-                })
-        }
-        OpKind::FusedScalar(_) => {
-            let id = get_id(inputs[0]);
-
-            id_slot_map
-                .get(&id)
-                .filter(|&&s| {
-                    slot_is_last_read(&slots[s], op_location, output_layout.len())
-                        && get_layout(inputs[0]).is_contiguous()
-                })
-                .copied()
-                .map_or(ExecKind::Allocate, |slot_idx| ExecKind::InPlace {
-                    slot_idx,
-                    input_idx: 0,
-                })
-        }
-        OpKind::Add | OpKind::Sub | OpKind::Mul | OpKind::Div => {
+        &OpKind::Elementwise { arity, .. } => {
             for (i, inp) in inputs.iter().enumerate() {
                 if !get_layout(*inp).is_contiguous() {
                     continue;
@@ -198,18 +165,20 @@ pub(crate) fn classify<T, B: Backend>(
                 // In that case InPlaceIdx cannot happen because the compute_inplace at backend
                 // only support inplacing on a single operand and not 2. Forcing the issue would
                 // break rust aliasing rules.
-                if inputs.iter().enumerate().any(|(j, other)| {
-                    j != i && {
-                        let other_slot_id = id_slot_map.get(&get_id(other));
-                        match (slot_idx, other_slot_id) {
-                            // (None, None) result does not matter, it's here just for exhaustiveness.
-                            (None, None) => true,
-                            (None, Some(_)) => false,
-                            (Some(_), None) => false,
-                            (Some(self_idx), Some(other_idx)) => *self_idx == *other_idx,
+                if arity > 1
+                    && inputs.iter().enumerate().any(|(j, other)| {
+                        j != i && {
+                            let other_slot_id = id_slot_map.get(&get_id(other));
+                            match (slot_idx, other_slot_id) {
+                                // (None, None) result does not matter, it's here just for exhaustiveness.
+                                (None, None) => true,
+                                (None, Some(_)) => false,
+                                (Some(_), None) => false,
+                                (Some(self_idx), Some(other_idx)) => *self_idx == *other_idx,
+                            }
                         }
-                    }
-                }) {
+                    })
+                {
                     continue;
                 }
 
@@ -225,6 +194,7 @@ pub(crate) fn classify<T, B: Backend>(
 
             ExecKind::Allocate
         }
+
         _ => ExecKind::Allocate,
     }
 }

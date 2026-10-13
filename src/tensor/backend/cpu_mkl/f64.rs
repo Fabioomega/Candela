@@ -7,7 +7,9 @@ use crate::tensor::backend::common_kernels::{
 use crate::tensor::backend::cpu_mkl::kernels::compute_matmul_sum;
 use crate::tensor::backend::cpu_mkl::mkl_extension::cblas_dgemm_batch_strided;
 use crate::tensor::mem_formats::layout::Layout;
-use crate::tensor::ops::def_op::{OpKind, OpKindScalar, Sign};
+use crate::tensor::ops::def_op::{
+    Elementwise, MatMul, OpKind, OpKindScalar, Reduction, Sign, Transform,
+};
 use crate::tensor::storage::TensorData;
 use intel_mkl_sys::{vdExp, vdLn, vdLog2, vdTanh};
 use wide::f64x8;
@@ -161,91 +163,94 @@ pub(crate) fn compute_op(
     inputs: &[TensorData<f64>],
 ) {
     match op {
-        OpKind::ScalarOp(s) => compute_scalar::<TILE_SIZE, f64, _, _, _>(
-            inputs[0].data(),
-            output_buffer,
-            inputs[0].layout(),
-            std::slice::from_ref(s),
-            compute_out,
-            compute_element,
-            compute_inplace,
-        ),
-        OpKind::FusedScalar(ss) => compute_scalar::<TILE_SIZE, f64, _, _, _>(
-            inputs[0].data(),
-            output_buffer,
-            inputs[0].layout(),
-            ss,
-            compute_out,
-            compute_element,
-            compute_inplace,
-        ),
-        OpKind::AsContiguous => {
-            clone_to_buffer(&inputs[0], output_buffer);
-        }
-        OpKind::Add => compute_elementwise(inputs, output_buffer, |x, y| x + y),
-        OpKind::Sub => compute_elementwise(inputs, output_buffer, |x, y| x - y),
-        OpKind::Mul => compute_elementwise(inputs, output_buffer, |x, y| x * y),
-        OpKind::Div => compute_elementwise(inputs, output_buffer, |x, y| x / y),
-        OpKind::MatMul(a) => compute_matmul_sum(
-            inputs,
-            *a,
-            0.0,
-            output_buffer,
-            false,
-            cblas_dgemm_batch_strided,
-        ),
-        OpKind::MatMulSum(a, b, sign) => {
-            let beta = if *sign == Sign::Minus { -*b } else { *b };
-            compute_matmul_sum(
-                inputs,
-                *a,
-                beta,
-                output_buffer,
-                true,
-                cblas_dgemm_batch_strided,
-            )
-        }
-        OpKind::Slice
-        | OpKind::View
-        | OpKind::TransposeAxes
-        | OpKind::Broadcast
-        | OpKind::Transpose
-        | OpKind::NoOp => {
-            unreachable!("a reference should never appear here");
-        }
-        OpKind::Sum => compute_reduction(inputs, output_buffer, 0.0, |x, y| x + y),
-        OpKind::SumAxis(axis, _) => {
-            let axis = normalize_axis(*axis, inputs[0].shape().len());
-
-            compute_reduction_axis(
-                inputs,
-                axis,
+        OpKind::Elementwise { e, .. } => match e {
+            Elementwise::ScalarOp(s) => compute_scalar::<TILE_SIZE, f64, _, _, _>(
+                inputs[0].data(),
                 output_buffer,
                 inputs[0].layout(),
-                0.0,
-                |x, y| x + y,
-            );
-        }
-        OpKind::Max => compute_reduction(inputs, output_buffer, f64::NEG_INFINITY, |x, y| {
-            if x > y { x } else { y }
-        }),
-        OpKind::MaxAxis(axis, _) => {
-            let axis = normalize_axis(*axis, inputs[0].shape().len());
-
-            compute_reduction_axis(
-                inputs,
-                axis,
+                std::slice::from_ref(s),
+                compute_out,
+                compute_element,
+                compute_inplace,
+            ),
+            Elementwise::FusedScalar(ss) => compute_scalar::<TILE_SIZE, f64, _, _, _>(
+                inputs[0].data(),
                 output_buffer,
-                output_layout,
-                f64::NEG_INFINITY,
-                |x, y| if x > y { x } else { y },
-            );
-        }
-        OpKind::Mean => compute_mean(inputs, output_buffer),
-        OpKind::MeanAxis(axis, _) => {
-            let axis = normalize_axis(*axis, inputs[0].shape().len());
+                inputs[0].layout(),
+                ss,
+                compute_out,
+                compute_element,
+                compute_inplace,
+            ),
+            Elementwise::Add => compute_elementwise(inputs, output_buffer, |a, b| a + b),
+            Elementwise::Sub => compute_elementwise(inputs, output_buffer, |a, b| a - b),
+            Elementwise::Mul => compute_elementwise(inputs, output_buffer, |a, b| a * b),
+            Elementwise::Div => compute_elementwise(inputs, output_buffer, |a, b| a / b),
+        },
+        OpKind::Transform(trans) => match trans {
+            Transform::AsContiguous => clone_to_buffer(&inputs[0], output_buffer),
+        },
+        OpKind::Reduction(red) => match red {
+            Reduction::Sum => compute_reduction(inputs, output_buffer, 0.0, |x, y| x + y),
+            Reduction::SumAxis(axis, _) => {
+                let axis = normalize_axis(*axis, inputs[0].shape().len());
 
-            compute_mean_axis(inputs, axis, output_buffer, output_layout);
+                compute_reduction_axis(
+                    inputs,
+                    axis,
+                    output_buffer,
+                    inputs[0].layout(),
+                    0.0,
+                    |x, y| x + y,
+                );
+            }
+            Reduction::Max => {
+                compute_reduction(inputs, output_buffer, f64::NEG_INFINITY, |x, y| {
+                    if x > y { x } else { y }
+                })
+            }
+            Reduction::MaxAxis(axis, _) => {
+                let axis = normalize_axis(*axis, inputs[0].shape().len());
+
+                compute_reduction_axis(
+                    inputs,
+                    axis,
+                    output_buffer,
+                    output_layout,
+                    f64::NEG_INFINITY,
+                    |x, y| if x > y { x } else { y },
+                );
+            }
+            Reduction::Mean => compute_mean(inputs, output_buffer),
+            Reduction::MeanAxis(axis, _) => {
+                let axis = normalize_axis(*axis, inputs[0].shape().len());
+
+                compute_mean_axis(inputs, axis, output_buffer, output_layout);
+            }
+        },
+        OpKind::MatMul(mat) => match mat {
+            MatMul::MatMul(a) => compute_matmul_sum(
+                inputs,
+                *a,
+                0.0,
+                output_buffer,
+                false,
+                cblas_dgemm_batch_strided,
+            ),
+            MatMul::MatMulSum(a, b, sign) => {
+                let beta = if *sign == Sign::Minus { -*b } else { *b };
+                compute_matmul_sum(
+                    inputs,
+                    *a,
+                    beta,
+                    output_buffer,
+                    true,
+                    cblas_dgemm_batch_strided,
+                )
+            }
+        },
+        OpKind::View(_) => {
+            unreachable!("a reference should never appear here");
         }
     };
 }
@@ -266,33 +271,36 @@ pub(crate) fn compute_op_inplace(
     output_idx: usize,
 ) {
     match op {
-        OpKind::ScalarOp(s) => compute_scalar_inplace::<TILE_SIZE, f64, _, _>(
-            std::slice::from_ref(s),
-            output_buffer,
-            output_layout,
-            compute_element,
-            compute_inplace,
-        ),
-        OpKind::FusedScalar(ss) => compute_scalar_inplace::<TILE_SIZE, f64, _, _>(
-            ss,
-            output_buffer,
-            output_layout,
-            compute_element,
-            compute_inplace,
-        ),
-        OpKind::Add => compute_elementwise_inplace(inputs, output_buffer, output_idx, |x, y| x + y),
-        OpKind::Sub => compute_elementwise_inplace(inputs, output_buffer, output_idx, |x, y| x - y),
-        OpKind::Mul => compute_elementwise_inplace(inputs, output_buffer, output_idx, |x, y| x * y),
-        OpKind::Div => compute_elementwise_inplace(inputs, output_buffer, output_idx, |x, y| x / y),
-        OpKind::Slice
-        | OpKind::View
-        | OpKind::TransposeAxes
-        | OpKind::Broadcast
-        | OpKind::Transpose
-        | OpKind::NoOp
-        | OpKind::AsContiguous => {
-            unreachable!("a reference should never appear here");
+        OpKind::Elementwise { e, .. } => match e {
+            Elementwise::ScalarOp(s) => compute_scalar_inplace::<TILE_SIZE, f64, _, _>(
+                std::slice::from_ref(s),
+                output_buffer,
+                output_layout,
+                compute_element,
+                compute_inplace,
+            ),
+            Elementwise::FusedScalar(ss) => compute_scalar_inplace::<TILE_SIZE, f64, _, _>(
+                ss,
+                output_buffer,
+                output_layout,
+                compute_element,
+                compute_inplace,
+            ),
+            Elementwise::Add => {
+                compute_elementwise_inplace(inputs, output_buffer, output_idx, |x, y| x + y)
+            }
+            Elementwise::Sub => {
+                compute_elementwise_inplace(inputs, output_buffer, output_idx, |x, y| x - y)
+            }
+            Elementwise::Mul => {
+                compute_elementwise_inplace(inputs, output_buffer, output_idx, |x, y| x * y)
+            }
+            Elementwise::Div => {
+                compute_elementwise_inplace(inputs, output_buffer, output_idx, |x, y| x / y)
+            }
+        },
+        _ => {
+            unreachable!("the op {} should not appear here", op.as_str());
         }
-        _ => todo!("not implemented {}", op.as_str()),
     }
 }

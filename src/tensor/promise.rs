@@ -13,7 +13,7 @@ use crate::tensor::definitions::NumberLike;
 use crate::tensor::errors::OpError;
 use crate::tensor::graph::{NodeKind, TensorGraphCacheNode, TensorGraphNode};
 use crate::tensor::mem_formats::layout::Layout;
-use crate::tensor::ops::def_op::OpKind;
+use crate::tensor::ops::def_op::{OpKind, References, Transform};
 use crate::tensor::skeleton::{Clean, SkeletonSlot, Tainting};
 use crate::tensor::tensor_interface::Tensor;
 use crate::tensor::traits::{Composable, Dimension, Numeric, Operand, Promising};
@@ -87,14 +87,20 @@ impl<T: Numeric, B: Backend> TensorPromise<T, B> {
     /// ```
     pub fn cache(self) -> CachedTensorPromise<T, B> {
         let base = unsafe {
-            TensorPromise::new(OpKind::AsContiguous, [NodeKind::Node(self.graph)].into())
-                .unwrap_unchecked()
+            TensorPromise::new(
+                OpKind::Transform(Transform::AsContiguous),
+                [NodeKind::Node(self.graph)].into(),
+            )
+            .unwrap_unchecked()
         };
 
-        unsafe {
-            CachedTensorPromise::new(OpKind::NoOp, [NodeKind::Node(base.graph)].into())
-                .unwrap_unchecked()
-        }
+        let layout = base.layout().clone().with_offset(0);
+
+        CachedTensorPromise::with_layout(
+            OpKind::References(References::NoOp),
+            [NodeKind::Node(base.graph)].into(),
+            layout,
+        )
     }
 }
 
@@ -215,14 +221,15 @@ impl<T: std::fmt::Debug, B: Backend> std::fmt::Debug for CachedTensorPromise<T, 
 }
 
 impl<T: Numeric, B: Backend> CachedTensorPromise<T, B> {
-    pub(crate) fn new(op: OpKind<T>, inputs: Box<[NodeKind<T, B>]>) -> Result<Self, OpError> {
-        let node = TensorGraphCacheNode::new(op, inputs);
+    pub(crate) fn with_layout(
+        op: OpKind<T>,
+        inputs: Box<[NodeKind<T, B>]>,
+        layout: Layout,
+    ) -> Self {
+        let node = TensorGraphCacheNode::with_layout(op, inputs, layout);
 
-        match node {
-            Ok(node) => Ok(Self {
-                graph: Arc::new(node),
-            }),
-            Err(err) => Err(err),
+        Self {
+            graph: Arc::new(node),
         }
     }
 }

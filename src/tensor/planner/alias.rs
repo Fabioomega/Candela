@@ -18,7 +18,7 @@ use fx_hash::{FxHashMap, FxHashMapExt};
 
 use crate::tensor::backend::Backend;
 use crate::tensor::graph::NodeKind;
-use crate::tensor::ops::def_op::OpKind;
+use crate::tensor::ops::def_op::{OpKind, References, Transform};
 use crate::tensor::planner::get_id;
 
 /// What guarantee an alias target provides, so [`classify`] can tell whether a
@@ -130,27 +130,31 @@ pub(crate) fn classify<'a, T: PartialEq, B: Backend>(
     alias_map: &AliasMap<'a, T, B>,
 ) -> AliasKind<'a, T, B> {
     match op {
-        OpKind::AsContiguous => {
-            if let NodeKind::Cache(_) = &inputs[0] {
-                return AliasKind::Alias(&inputs[0], Tag::AsContiguous);
-            }
+        OpKind::References(References::NoOp) => {
+            AliasKind::Alias(alias_map.resolve(&inputs[0]), Tag::Anything)
+        }
+        OpKind::Transform(t) => match t {
+            Transform::AsContiguous => {
+                if let NodeKind::Cache(_) = &inputs[0] {
+                    return AliasKind::Alias(&inputs[0], Tag::AsContiguous);
+                }
 
-            let id = get_id(&inputs[0]);
-            if let Some((_, tag)) = alias_map.get_alias(id) {
-                if tag == Tag::AsContiguous || tag == Tag::AsContiguousCache {
-                    AliasKind::Alias(alias_map.resolve(&inputs[0]), Tag::AsContiguous)
+                let id = get_id(&inputs[0]);
+                if let Some((_, tag)) = alias_map.get_alias(id) {
+                    if tag == Tag::AsContiguous || tag == Tag::AsContiguousCache {
+                        AliasKind::Alias(alias_map.resolve(&inputs[0]), Tag::AsContiguous)
+                    } else {
+                        AliasKind::Takeover(alias_map.resolve(&inputs[0]), Tag::AsContiguous)
+                    }
+                }
+                // This should not happen if fusion and the api work right. But just in case.
+                else if is_node_op(&inputs[0], op) {
+                    AliasKind::Alias(&inputs[0], Tag::AsContiguous)
                 } else {
-                    AliasKind::Takeover(alias_map.resolve(&inputs[0]), Tag::AsContiguous)
+                    AliasKind::Takeover(&inputs[0], Tag::AsContiguous)
                 }
             }
-            // This should not happen if fusion and the api work right. But just in case.
-            else if is_node_op(&inputs[0], op) {
-                AliasKind::Alias(&inputs[0], Tag::AsContiguous)
-            } else {
-                AliasKind::Takeover(&inputs[0], Tag::AsContiguous)
-            }
-        }
-        OpKind::NoOp => AliasKind::Alias(alias_map.resolve(&inputs[0]), Tag::Anything),
+        },
         _ => AliasKind::NoAlias,
     }
 }

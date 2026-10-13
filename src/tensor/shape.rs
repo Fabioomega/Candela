@@ -67,9 +67,7 @@ impl<const N: usize> IntoShape for [usize; N] {
 
         let mut output: [usize; MAX_DIMS] = [0; MAX_DIMS];
 
-        for i in 0..N {
-            output[i] = self[i];
-        }
+        output[..N].copy_from_slice(&self);
 
         (N, output)
     }
@@ -88,9 +86,7 @@ impl<const N: usize> IntoShape for &[usize; N] {
 
         let mut output: [usize; MAX_DIMS] = [0; MAX_DIMS];
 
-        for i in 0..N {
-            output[i] = self[i];
-        }
+        output[..N].copy_from_slice(self);
 
         (N, output)
     }
@@ -109,9 +105,7 @@ impl IntoShape for &[usize] {
 
         let mut output: [usize; MAX_DIMS] = [0; MAX_DIMS];
 
-        for i in 0..size {
-            output[i] = self[i];
-        }
+        output[..size].copy_from_slice(self);
 
         (size, output)
     }
@@ -130,9 +124,7 @@ impl IntoShape for Vec<usize> {
 
         let mut output: [usize; MAX_DIMS] = [0; MAX_DIMS];
 
-        for i in 0..size {
-            output[i] = self[i];
-        }
+        output[..size].copy_from_slice(&self);
 
         (size, output)
     }
@@ -151,9 +143,7 @@ impl IntoShape for &Vec<usize> {
 
         let mut output: [usize; MAX_DIMS] = [0; MAX_DIMS];
 
-        for i in 0..size {
-            output[i] = self[i];
-        }
+        output[..size].copy_from_slice(self);
 
         (size, output)
     }

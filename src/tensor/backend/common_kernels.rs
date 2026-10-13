@@ -164,8 +164,8 @@ pub fn compute_elementwise_inplace<T: Numeric, F: Fn(T, T) -> T>(
 ////////////////////////////////////////////////////
 
 fn remove_idx(l: &Layout, idx: usize) -> Layout {
-    let mut shape: [usize; MAX_DIMS] = l.shape.clone();
-    let mut stride: [i32; MAX_DIMS] = l.stride.clone();
+    let mut shape: [usize; MAX_DIMS] = l.shape;
+    let mut stride: [i32; MAX_DIMS] = l.stride;
     let rank = l.rank;
 
     for i in (idx + 1)..rank {
@@ -191,7 +191,7 @@ pub(crate) fn compute_reduction<T: Copy, F: Fn(T, T) -> T>(
     let input = &inputs[0];
 
     let ch = |acc, chunk: &[T]| {
-        let mut internal_acc: [[T; LANE]; N_ACC] = [[start_value.clone(); LANE]; N_ACC];
+        let mut internal_acc: [[T; LANE]; N_ACC] = [[start_value; LANE]; N_ACC];
 
         let (chunks, remainder) = chunk.as_chunks::<LANE>();
         let (groups, groups_r) = chunks.as_chunks::<N_ACC>();
@@ -231,10 +231,10 @@ pub(crate) fn compute_reduction<T: Copy, F: Fn(T, T) -> T>(
 }
 
 #[inline]
-pub fn compute_reduction_axis<'a, T: Copy, F: Fn(T, T) -> T>(
+pub fn compute_reduction_axis<T: Copy, F: Fn(T, T) -> T>(
     inputs: &[TensorData<T>],
     axis: usize,
-    output_buffer: &'a mut [T],
+    output_buffer: &mut [T],
     output_layout: &Layout,
     start_value: T,
     op: F,
@@ -407,10 +407,10 @@ pub(crate) fn compute_mean<T: Numeric + FromIndex>(
 }
 
 #[inline]
-pub fn compute_mean_axis<'a, T: Numeric + FromIndex>(
+pub fn compute_mean_axis<T: Numeric + FromIndex>(
     inputs: &[TensorData<T>],
     axis: usize,
-    output_buffer: &'a mut [T],
+    output_buffer: &mut [T],
     output_layout: &Layout,
 ) {
     compute_reduction_axis(

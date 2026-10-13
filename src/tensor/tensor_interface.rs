@@ -600,13 +600,11 @@ impl<T: Numeric, B: Backend> Tensor<T, B> {
     /// [`TensorPromise<T>`]: crate::tensor::promise::TensorPromise
     #[inline]
     pub fn to_promise(&self) -> TensorPromise<T, B> {
-        unsafe {
-            TensorPromise::new(
-                super::ops::def_op::OpKind::NoOp,
-                [NodeKind::Edge(self.graph.clone())].into(),
-            )
-            .unwrap_unchecked()
-        }
+        TensorPromise::with_layout(
+            super::ops::def_op::OpKind::References(super::ops::def_op::References::NoOp),
+            [NodeKind::Edge(self.graph.clone())].into(),
+            self.layout().clone(),
+        )
     }
 
     /// Return a reference to the element at `index`, following the tensor's layout.

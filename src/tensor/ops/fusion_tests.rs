@@ -12,12 +12,18 @@ fn edge(val: f64, shape: &[usize]) -> NodeKind<f64, DefaultBackend> {
 }
 
 fn axby(a: f64, b: f64) -> OpKind<f64> {
-    OpKind::ScalarOp(OpKindScalar::AxBy(a, b))
+    OpKind::Elementwise {
+        arity: 1,
+        e: Elementwise::ScalarOp(OpKindScalar::AxBy(a, b)),
+    }
 }
 
 fn assert_fused_scalar(op: &OpKind<f64>, expected_len: usize) -> &[OpKindScalar<f64>] {
     match op {
-        OpKind::FusedScalar(ops) => {
+        OpKind::Elementwise {
+            e: Elementwise::FusedScalar(ops),
+            ..
+        } => {
             assert_eq!(ops.len(), expected_len, "FusedScalar length mismatch");
             ops
         }
@@ -65,7 +71,10 @@ fn axby_then_exp() {
     let fusion = compute_fusion(
         &axby(2.0, 0.0),
         std::slice::from_ref(&input),
-        &OpKind::ScalarOp(OpKindScalar::Exp),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Exp),
+        },
         std::slice::from_ref(&input),
         0,
     );
@@ -78,7 +87,10 @@ fn axby_then_exp() {
 #[test]
 fn exp_then_axby() {
     let input = edge(1.0, &[4]);
-    let exp_op = OpKind::ScalarOp(OpKindScalar::Exp);
+    let exp_op = OpKind::Elementwise {
+        arity: 1,
+        e: Elementwise::ScalarOp(OpKindScalar::Exp),
+    };
     let fusion = compute_fusion(
         &exp_op,
         std::slice::from_ref(&input),
@@ -96,9 +108,15 @@ fn exp_then_axby() {
 fn non_scalar_no_fusion() {
     let input = edge(1.0, &[4]);
     let fusion = compute_fusion(
-        &OpKind::Add,
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Add,
+        },
         &[input.clone(), input.clone()],
-        &OpKind::Mul,
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Mul,
+        },
         &[input.clone(), input.clone()],
         0,
     );
@@ -115,15 +133,18 @@ fn matmul_plus_bias() {
     let b = edge(1.0, &[3, 4]);
     let c = edge(0.0, &[2, 4]);
     let fusion = compute_fusion(
-        &OpKind::MatMul(2.0),
+        &OpKind::Contraction(Contraction::MatMul(2.0)),
         &[a.clone(), b.clone()],
-        &OpKind::Add,
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Add,
+        },
         &[edge(0.0, &[2, 4]), c.clone()], // [matmul_placeholder, bias]
         0,
     );
     let result = fusion.unwrap();
     match result.op {
-        OpKind::MatMulSum(alpha, beta, sign) => {
+        OpKind::Contraction(Contraction::MatMulSum(alpha, beta, sign)) => {
             assert!((alpha - 2.0).abs() < 1e-12);
             assert!((beta - 1.0).abs() < 1e-12); // MUL_NEUTRAL since bias is a plain edge
             assert!(matches!(sign, Sign::Plus));
@@ -142,15 +163,18 @@ fn matmul_minus_bias() {
     let c = edge(0.0, &[2, 4]);
 
     let fusion = compute_fusion(
-        &OpKind::MatMul(2.0),
+        &OpKind::Contraction(Contraction::MatMul(2.0)),
         &[a.clone(), b.clone()],
-        &OpKind::Sub,
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Sub,
+        },
         &[edge(0.0, &[2, 4]), c.clone()], // matmul is left operand
         0,
     );
     let result = fusion.unwrap();
     match result.op {
-        OpKind::MatMulSum(alpha, beta, sign) => {
+        OpKind::Contraction(Contraction::MatMulSum(alpha, beta, sign)) => {
             assert!((alpha - 2.0).abs() < 1e-12);
             assert!((beta - 1.0).abs() < 1e-12);
             assert!(matches!(sign, Sign::Minus));
@@ -160,9 +184,12 @@ fn matmul_minus_bias() {
 
     // C - MatMul cannot be expressed as MatMulSum; fusion must return None
     let no_fusion = compute_fusion(
-        &OpKind::MatMul(2.0),
+        &OpKind::Contraction(Contraction::MatMul(2.0)),
         &[a.clone(), b.clone()],
-        &OpKind::Sub,
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Sub,
+        },
         &[c.clone(), edge(0.0, &[2, 4])], // matmul is right operand
         1,
     );
@@ -177,7 +204,7 @@ fn matmulsum_then_axby() {
     let b = edge(1.0, &[3, 4]);
     let c = edge(0.0, &[2, 4]);
     let fusion = compute_fusion(
-        &OpKind::MatMulSum(2.0, 1.5, Sign::Plus),
+        &OpKind::Contraction(Contraction::MatMulSum(2.0, 1.5, Sign::Plus)),
         &[a.clone(), b.clone(), c.clone()],
         &axby(3.0, 0.0), // b2=0 == SUM_NEUTRAL for f64
         &[edge(0.0, &[2, 4])],
@@ -185,7 +212,7 @@ fn matmulsum_then_axby() {
     );
     let result = fusion.unwrap();
     match result.op {
-        OpKind::MatMulSum(alpha, beta, sign) => {
+        OpKind::Contraction(Contraction::MatMulSum(alpha, beta, sign)) => {
             assert!((alpha - 6.0).abs() < 1e-12);
             assert!((beta - 1.5).abs() < 1e-12);
             assert!(matches!(sign, Sign::Plus));

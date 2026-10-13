@@ -233,14 +233,12 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> Promising for TensorGraphNode<T,
 
         let allocated_arena: AlignedBuf<T> = AlignedBuf::new(plan.arena_size, ALIGNMENT_BYTES);
 
-        let output = run_plan(
+        run_plan(
             &mut plan.plan.iter().map(borrowed_step),
             plan.root_id,
             Vec::new(),
             allocated_arena.as_ptr(),
-        );
-
-        output
+        )
     }
 }
 
@@ -274,15 +272,12 @@ pub struct TensorGraphCacheNode<T, B: Backend> {
 
 #[allow(private_bounds)]
 impl<T: Numeric, B: Backend> TensorGraphCacheNode<T, B> {
-    pub fn new(op: OpKind<T>, inputs: Box<[NodeKind<T, B>]>) -> Result<Self, OpError> {
-        let node = TensorGraphNode::new(op, inputs);
+    pub fn with_layout(op: OpKind<T>, inputs: Box<[NodeKind<T, B>]>, layout: Layout) -> Self {
+        let node = TensorGraphNode::with_layout(op, inputs, layout);
 
-        match node {
-            Ok(node) => Ok(Self {
-                node,
-                cache: OnceLock::new(),
-            }),
-            Err(err) => Err(err),
+        Self {
+            node,
+            cache: OnceLock::new(),
         }
     }
 }

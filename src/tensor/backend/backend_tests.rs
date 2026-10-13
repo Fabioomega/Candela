@@ -17,7 +17,9 @@
 use crate::tensor::backend::cpu_pure::CpuPure;
 use crate::tensor::backend::{Backend, ComputeFor, Dtype};
 use crate::tensor::mem_formats::layout::Layout;
-use crate::tensor::ops::def_op::{OpKind, OpKindScalar, Sign};
+use crate::tensor::ops::def_op::{
+    Contraction, Elementwise, OpKind, OpKindScalar, Reduction, Sign, Transform,
+};
 use crate::tensor::storage::TensorData;
 use crate::tensor::traits::{Dimension, FromIndex};
 
@@ -107,7 +109,7 @@ fn as_contiguous_non_contiguous_input<B: Backend, T: Case<B>>() {
     let t = TensorData::from_scalar(T::ONE, &[7, 7]).slice(s![.., 1..2]);
 
     let output = run::<B, T>(
-        &OpKind::AsContiguous,
+        &OpKind::Transform(Transform::AsContiguous),
         &Layout::new((7, 1)),
         std::slice::from_ref(&t),
     );
@@ -118,7 +120,10 @@ fn as_contiguous_non_contiguous_input<B: Backend, T: Case<B>>() {
 fn scalar_op_axby_contiguous<B: Backend, T: Case<B>>() {
     let input = td(&[1.0, 2.0, 3.0], &[3]);
     let output = run::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::AxBy(T::v(2.0), T::v(1.0))),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::AxBy(T::v(2.0), T::v(1.0))),
+        },
         &Layout::new(3),
         &[input],
     );
@@ -130,7 +135,10 @@ fn scalar_op_axby_non_contiguous<B: Backend, T: Case<B>>() {
     let base = TensorData::from_scalar(T::ONE, &[3, 4]);
     let input = base.slice(s![.., 0..1]);
     let output = run::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::AxBy(T::v(2.0), T::v(3.0))),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::AxBy(T::v(2.0), T::v(3.0))),
+        },
         &Layout::new((3, 1)),
         &[input],
     );
@@ -140,7 +148,10 @@ fn scalar_op_axby_non_contiguous<B: Backend, T: Case<B>>() {
 fn scalar_op_exp<B: Backend, T: Case<B>>() {
     let input = td(&[0.0], &[1]);
     let output = run::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Exp),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Exp),
+        },
         &Layout::new(1),
         &[input],
     );
@@ -150,7 +161,10 @@ fn scalar_op_exp<B: Backend, T: Case<B>>() {
 fn scalar_op_ln<B: Backend, T: Case<B>>() {
     let input = td(&[1.0], &[1]);
     let output = run::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Ln),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Ln),
+        },
         &Layout::new(1),
         &[input],
     );
@@ -160,7 +174,10 @@ fn scalar_op_ln<B: Backend, T: Case<B>>() {
 fn scalar_op_log2<B: Backend, T: Case<B>>() {
     let input = td(&[1.0, 2.0], &[2]);
     let output = run::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Log2),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Log2),
+        },
         &Layout::new(2),
         &[input],
     );
@@ -170,7 +187,10 @@ fn scalar_op_log2<B: Backend, T: Case<B>>() {
 fn scalar_op_inv<B: Backend, T: Case<B>>() {
     let input = td(&[1.0, 2.0, 4.0], &[3]);
     let output = run::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Recip),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Recip),
+        },
         &Layout::new(3),
         &[input],
     );
@@ -183,7 +203,10 @@ fn scalar_op_inv_non_contiguous<B: Backend, T: Case<B>>() {
     let base = TensorData::from_scalar(T::v(4.0), &[3, 4]);
     let input = base.slice(s![.., 0..1]);
     let output = run::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Recip),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Recip),
+        },
         &Layout::new((3, 1)),
         &[input],
     );
@@ -197,14 +220,28 @@ fn fused_scalar<B: Backend, T: Case<B>>() {
         OpKindScalar::AxBy(T::v(2.0), T::v(1.0)),
         OpKindScalar::AxBy(T::v(3.0), T::v(0.0)),
     ]);
-    let output = run::<B, T>(&OpKind::FusedScalar(ops), &Layout::new(1), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::FusedScalar(ops),
+        },
+        &Layout::new(1),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[21.0]));
 }
 
 fn add_contiguous<B: Backend, T: Case<B>>() {
     let lhs = td(&[1.0, 2.0, 3.0], &[3]);
     let rhs = td(&[4.0, 5.0, 6.0], &[3]);
-    let output = run::<B, T>(&OpKind::Add, &Layout::new(3), &[lhs, rhs]);
+    let output = run::<B, T>(
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::Add,
+        },
+        &Layout::new(3),
+        &[lhs, rhs],
+    );
     assert_eq!(output.data(), &vals(&[5.0, 7.0, 9.0]));
 }
 
@@ -214,7 +251,14 @@ fn add_lhs_non_contiguous<B: Backend, T: Case<B>>() {
     let base = TensorData::from_scalar(T::ONE, &[3, 4]);
     let lhs = base.slice(s![.., 0..2]);
     let rhs = TensorData::from_scalar(T::v(2.0), &[3, 2]);
-    let output = run::<B, T>(&OpKind::Add, &Layout::new((3, 2)), &[lhs, rhs]);
+    let output = run::<B, T>(
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::Add,
+        },
+        &Layout::new((3, 2)),
+        &[lhs, rhs],
+    );
     assert_eq!(output.data(), &vec![T::v(3.0); 6]);
 }
 
@@ -224,7 +268,14 @@ fn add_rhs_non_contiguous<B: Backend, T: Case<B>>() {
     let lhs = TensorData::from_scalar(T::ONE, &[3, 2]);
     let base = TensorData::from_scalar(T::v(2.0), &[3, 4]);
     let rhs = base.slice(s![.., 0..2]);
-    let output = run::<B, T>(&OpKind::Add, &Layout::new((3, 2)), &[lhs, rhs]);
+    let output = run::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Add,
+        },
+        &Layout::new((3, 2)),
+        &[lhs, rhs],
+    );
     assert_eq!(output.data(), &vec![T::v(3.0); 6]);
 }
 
@@ -233,28 +284,56 @@ fn add_both_non_contiguous<B: Backend, T: Case<B>>() {
     let lhs = base_a.slice(s![.., 0..2]);
     let base_b = TensorData::from_scalar(T::v(2.0), &[3, 4]);
     let rhs = base_b.slice(s![.., 0..2]);
-    let output = run::<B, T>(&OpKind::Add, &Layout::new((3, 2)), &[lhs, rhs]);
+    let output = run::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Add,
+        },
+        &Layout::new((3, 2)),
+        &[lhs, rhs],
+    );
     assert_eq!(output.data(), &vec![T::v(3.0); 6]);
 }
 
 fn sub_contiguous<B: Backend, T: Case<B>>() {
     let lhs = td(&[5.0, 6.0], &[2]);
     let rhs = td(&[1.0, 2.0], &[2]);
-    let output = run::<B, T>(&OpKind::Sub, &Layout::new(2), &[lhs, rhs]);
+    let output = run::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Sub,
+        },
+        &Layout::new(2),
+        &[lhs, rhs],
+    );
     assert_eq!(output.data(), &vals(&[4.0, 4.0]));
 }
 
 fn mul_contiguous<B: Backend, T: Case<B>>() {
     let lhs = td(&[2.0, 3.0], &[2]);
     let rhs = td(&[4.0, 5.0], &[2]);
-    let output = run::<B, T>(&OpKind::Mul, &Layout::new(2), &[lhs, rhs]);
+    let output = run::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Mul,
+        },
+        &Layout::new(2),
+        &[lhs, rhs],
+    );
     assert_eq!(output.data(), &vals(&[8.0, 15.0]));
 }
 
 fn div_contiguous<B: Backend, T: Case<B>>() {
     let lhs = td(&[6.0, 10.0], &[2]);
     let rhs = td(&[2.0, 5.0], &[2]);
-    let output = run::<B, T>(&OpKind::Div, &Layout::new(2), &[lhs, rhs]);
+    let output = run::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Div,
+        },
+        &Layout::new(2),
+        &[lhs, rhs],
+    );
     assert_eq!(output.data(), &vals(&[3.0, 2.0]));
 }
 
@@ -263,7 +342,10 @@ fn div_contiguous<B: Backend, T: Case<B>>() {
 fn scalar_axby_inplace<B: Backend, T: Case<B>>() {
     let input = td(&[1.0, 2.0, 3.0], &[3]);
     let output = run_inplace::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::AxBy(T::v(2.0), T::v(1.0))),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::AxBy(T::v(2.0), T::v(1.0))),
+        },
         &Layout::new(3),
         vec![input],
         0,
@@ -274,7 +356,10 @@ fn scalar_axby_inplace<B: Backend, T: Case<B>>() {
 fn scalar_exp_inplace<B: Backend, T: Case<B>>() {
     let input: TensorData<T> = td(&[0.0], &[1]);
     let output = run_inplace::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Exp),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Exp),
+        },
         &Layout::new(1),
         vec![input],
         0,
@@ -285,7 +370,10 @@ fn scalar_exp_inplace<B: Backend, T: Case<B>>() {
 fn scalar_ln_inplace<B: Backend, T: Case<B>>() {
     let input: TensorData<T> = td(&[1.0], &[1]);
     let output = run_inplace::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Ln),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Ln),
+        },
         &Layout::new(1),
         vec![input],
         0,
@@ -296,7 +384,10 @@ fn scalar_ln_inplace<B: Backend, T: Case<B>>() {
 fn scalar_log2_inplace<B: Backend, T: Case<B>>() {
     let input: TensorData<T> = td(&[1.0, 2.0], &[2]);
     let output = run_inplace::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Log2),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Log2),
+        },
         &Layout::new(2),
         vec![input],
         0,
@@ -307,7 +398,10 @@ fn scalar_log2_inplace<B: Backend, T: Case<B>>() {
 fn scalar_inv_inplace<B: Backend, T: Case<B>>() {
     let input: TensorData<T> = td(&[1.0, 2.0, 4.0], &[3]);
     let output = run_inplace::<B, T>(
-        &OpKind::ScalarOp(OpKindScalar::Recip),
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::ScalarOp(OpKindScalar::Recip),
+        },
         &Layout::new(3),
         vec![input],
         0,
@@ -322,28 +416,60 @@ fn fused_scalar_inplace<B: Backend, T: Case<B>>() {
         OpKindScalar::AxBy(T::v(2.0), T::v(1.0)),
         OpKindScalar::AxBy(T::v(3.0), T::v(0.0)),
     ]);
-    let output = run_inplace::<B, T>(&OpKind::FusedScalar(ops), &Layout::new(1), vec![input], 0);
+    let output = run_inplace::<B, T>(
+        &OpKind::Elementwise {
+            arity: 1,
+            e: Elementwise::FusedScalar(ops),
+        },
+        &Layout::new(1),
+        vec![input],
+        0,
+    );
     assert_eq!(output.data(), &vals(&[21.0]));
 }
 
 fn add_inplace_reuse_lhs<B: Backend, T: Case<B>>() {
     let lhs: TensorData<T> = td(&[1.0, 2.0, 3.0], &[3]);
     let rhs = td(&[4.0, 5.0, 6.0], &[3]);
-    let output = run_inplace::<B, T>(&OpKind::Add, &Layout::new(3), vec![lhs, rhs], 0);
+    let output = run_inplace::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Add,
+        },
+        &Layout::new(3),
+        vec![lhs, rhs],
+        0,
+    );
     assert_eq!(output.data(), &vals(&[5.0, 7.0, 9.0]));
 }
 
 fn add_inplace_reuse_rhs<B: Backend, T: Case<B>>() {
     let lhs: TensorData<T> = td(&[1.0, 2.0, 3.0], &[3]);
     let rhs = td(&[4.0, 5.0, 6.0], &[3]);
-    let output = run_inplace::<B, T>(&OpKind::Add, &Layout::new(3), vec![lhs, rhs], 1);
+    let output = run_inplace::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Add,
+        },
+        &Layout::new(3),
+        vec![lhs, rhs],
+        1,
+    );
     assert_eq!(output.data(), &vals(&[5.0, 7.0, 9.0]));
 }
 
 fn sub_inplace<B: Backend, T: Case<B>>() {
     let lhs: TensorData<T> = td(&[5.0, 6.0], &[2]);
     let rhs = td(&[1.0, 2.0], &[2]);
-    let output = run_inplace::<B, T>(&OpKind::Sub, &Layout::new(2), vec![lhs, rhs], 0);
+    let output = run_inplace::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Sub,
+        },
+        &Layout::new(2),
+        vec![lhs, rhs],
+        0,
+    );
     assert_eq!(output.data(), &vals(&[4.0, 4.0]));
 }
 
@@ -352,21 +478,45 @@ fn sub_inplace<B: Backend, T: Case<B>>() {
 fn sub_inplace_reuse_rhs<B: Backend, T: Case<B>>() {
     let lhs: TensorData<T> = td(&[5.0, 6.0], &[2]);
     let rhs = td(&[1.0, 2.0], &[2]);
-    let output = run_inplace::<B, T>(&OpKind::Sub, &Layout::new(2), vec![lhs, rhs], 1);
+    let output = run_inplace::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Sub,
+        },
+        &Layout::new(2),
+        vec![lhs, rhs],
+        1,
+    );
     assert_eq!(output.data(), &vals(&[4.0, 4.0]));
 }
 
 fn mul_inplace<B: Backend, T: Case<B>>() {
     let lhs: TensorData<T> = td(&[2.0, 3.0], &[2]);
     let rhs = td(&[4.0, 5.0], &[2]);
-    let output = run_inplace::<B, T>(&OpKind::Mul, &Layout::new(2), vec![lhs, rhs], 0);
+    let output = run_inplace::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Mul,
+        },
+        &Layout::new(2),
+        vec![lhs, rhs],
+        0,
+    );
     assert_eq!(output.data(), &vals(&[8.0, 15.0]));
 }
 
 fn div_inplace<B: Backend, T: Case<B>>() {
     let lhs: TensorData<T> = td(&[6.0, 10.0], &[2]);
     let rhs = td(&[2.0, 5.0], &[2]);
-    let output = run_inplace::<B, T>(&OpKind::Div, &Layout::new(2), vec![lhs, rhs], 0);
+    let output = run_inplace::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Div,
+        },
+        &Layout::new(2),
+        vec![lhs, rhs],
+        0,
+    );
     assert_eq!(output.data(), &vals(&[3.0, 2.0]));
 }
 
@@ -375,7 +525,15 @@ fn div_inplace<B: Backend, T: Case<B>>() {
 fn div_inplace_reuse_rhs<B: Backend, T: Case<B>>() {
     let lhs: TensorData<T> = td(&[6.0, 10.0], &[2]);
     let rhs = td(&[2.0, 5.0], &[2]);
-    let output = run_inplace::<B, T>(&OpKind::Div, &Layout::new(2), vec![lhs, rhs], 1);
+    let output = run_inplace::<B, T>(
+        &OpKind::Elementwise {
+            arity: 2,
+            e: Elementwise::Div,
+        },
+        &Layout::new(2),
+        vec![lhs, rhs],
+        1,
+    );
     assert_eq!(output.data(), &vals(&[3.0, 2.0]));
 }
 
@@ -386,7 +544,7 @@ fn matmul_identity_2x2<B: Backend, T: Case<B>>() {
     let a = td(&[1.0, 2.0, 3.0, 4.0], &[2, 2]);
     let eye = td(&[1.0, 0.0, 0.0, 1.0], &[2, 2]);
     let output = run::<B, T>(
-        &OpKind::MatMul(T::ONE),
+        &OpKind::Contraction(Contraction::MatMul(T::ONE)),
         &Layout::new((2, 2)),
         &[a.clone(), eye],
     );
@@ -400,7 +558,11 @@ fn matmul_rectangular<B: Backend, T: Case<B>>() {
     // C[1,0] = 4*7+5*9+6*11 = 139, C[1,1] = 4*8+5*10+6*12 = 154
     let a = td(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]);
     let b = td(&[7.0, 8.0, 9.0, 10.0, 11.0, 12.0], &[3, 2]);
-    let output = run::<B, T>(&OpKind::MatMul(T::ONE), &Layout::new((2, 2)), &[a, b]);
+    let output = run::<B, T>(
+        &OpKind::Contraction(Contraction::MatMul(T::ONE)),
+        &Layout::new((2, 2)),
+        &[a, b],
+    );
     assert_eq!(output.data(), &vals(&[58.0, 64.0, 139.0, 154.0]));
 }
 
@@ -409,7 +571,11 @@ fn matmul_batched<B: Backend, T: Case<B>>() {
     // Both batches of A are all-ones; B batch 0 is I, B batch 1 is 2*I.
     let a = TensorData::from_scalar(T::ONE, &[2, 2, 2]);
     let b = td(&[1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 2.0], &[2, 2, 2]);
-    let output = run::<B, T>(&OpKind::MatMul(T::ONE), &Layout::new((2, 2, 2)), &[a, b]);
+    let output = run::<B, T>(
+        &OpKind::Contraction(Contraction::MatMul(T::ONE)),
+        &Layout::new((2, 2, 2)),
+        &[a, b],
+    );
     // batch 0: [[1,1],[1,1]] @ I = [[1,1],[1,1]]
     // batch 1: [[1,1],[1,1]] @ 2I = [[2,2],[2,2]]
     assert_eq!(
@@ -427,7 +593,7 @@ fn matmul_sum_plus<B: Backend, T: Case<B>>() {
     let b = td(&[2.0, 3.0, 4.0, 5.0], &[2, 2]);
     let c = td(&[1.0, 1.0, 1.0, 1.0], &[2, 2]);
     let output = run::<B, T>(
-        &OpKind::MatMulSum(T::ONE, T::ONE, Sign::Plus),
+        &OpKind::Contraction(Contraction::MatMulSum(T::ONE, T::ONE, Sign::Plus)),
         &Layout::new((2, 2)),
         &[a, b, c],
     );
@@ -440,7 +606,7 @@ fn matmul_sum_minus<B: Backend, T: Case<B>>() {
     let b = td(&[2.0, 3.0, 4.0, 5.0], &[2, 2]);
     let c = td(&[1.0, 1.0, 1.0, 1.0], &[2, 2]);
     let output = run::<B, T>(
-        &OpKind::MatMulSum(T::ONE, T::ONE, Sign::Minus),
+        &OpKind::Contraction(Contraction::MatMulSum(T::ONE, T::ONE, Sign::Minus)),
         &Layout::new((2, 2)),
         &[a, b, c],
     );
@@ -453,7 +619,7 @@ fn matmul_sum_scaled_alpha<B: Backend, T: Case<B>>() {
     let b = td(&[2.0, 3.0, 4.0, 5.0], &[2, 2]);
     let c = td(&[1.0, 1.0, 1.0, 1.0], &[2, 2]);
     let output = run::<B, T>(
-        &OpKind::MatMulSum(T::v(2.0), T::ONE, Sign::Plus),
+        &OpKind::Contraction(Contraction::MatMulSum(T::v(2.0), T::ONE, Sign::Plus)),
         &Layout::new((2, 2)),
         &[a, b, c],
     );
@@ -466,7 +632,7 @@ fn matmul_sum_scaled_beta<B: Backend, T: Case<B>>() {
     let b = td(&[2.0, 3.0, 4.0, 5.0], &[2, 2]);
     let c = td(&[1.0, 1.0, 1.0, 1.0], &[2, 2]);
     let output = run::<B, T>(
-        &OpKind::MatMulSum(T::ONE, T::v(2.0), Sign::Plus),
+        &OpKind::Contraction(Contraction::MatMulSum(T::ONE, T::v(2.0), Sign::Plus)),
         &Layout::new((2, 2)),
         &[a, b, c],
     );
@@ -479,7 +645,11 @@ fn matmul_sum_scaled_beta<B: Backend, T: Case<B>>() {
 fn sum_1d<B: Backend, T: Case<B>>() {
     // [0,1,2,3,4] → 10
     let input = arange(5, &[5]);
-    let output = run::<B, T>(&OpKind::Sum, &Layout::new(1), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::Sum),
+        &Layout::new(1),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[10.0]));
 }
 
@@ -487,35 +657,55 @@ fn sum_non_contiguous<B: Backend, T: Case<B>>() {
     // Column 0 of [[0,1,2],[3,4,5]] is [0,3] → sum = 3
     let base: TensorData<T> = arange(6, &[2, 3]);
     let input = base.slice(s![.., 0..1]);
-    let output = run::<B, T>(&OpKind::Sum, &Layout::new(1), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::Sum),
+        &Layout::new(1),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[3.0]));
 }
 
 fn sum_axis_0_2d<B: Backend, T: Case<B>>() {
     // [[0,1],[2,3],[4,5]] sum axis 0 → [6, 9]
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::SumAxis(0, false), &Layout::new(2), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::SumAxis(0, false)),
+        &Layout::new(2),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[6.0, 9.0]));
 }
 
 fn sum_axis_1_2d<B: Backend, T: Case<B>>() {
     // [[0,1],[2,3],[4,5]] sum axis 1 → [1, 5, 9]
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::SumAxis(1, false), &Layout::new(3), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::SumAxis(1, false)),
+        &Layout::new(3),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[1.0, 5.0, 9.0]));
 }
 
 fn sum_axis_negative<B: Backend, T: Case<B>>() {
     // axis=-1 on [3,2] resolves to axis 1: same result as sum_axis_1_2d
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::SumAxis(-1, false), &Layout::new(3), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::SumAxis(-1, false)),
+        &Layout::new(3),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[1.0, 5.0, 9.0]));
 }
 
 fn sum_axis_0_3d<B: Backend, T: Case<B>>() {
     // [2,3,4] sum axis 0 → [3,4]; result[i] = i + (i+12)
     let input = arange(24, &[2, 3, 4]);
-    let output = run::<B, T>(&OpKind::SumAxis(0, false), &Layout::new((3, 4)), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::SumAxis(0, false)),
+        &Layout::new((3, 4)),
+        &[input],
+    );
     let expected: Vec<T> = (0..12)
         .map(|i| T::from_index(i) + T::from_index(i + 12))
         .collect();
@@ -526,7 +716,11 @@ fn sum_axis_middle_3d<B: Backend, T: Case<B>>() {
     // [2,3,1] sum axis 1 → [2,1]
     // data: [0,1,2, 3,4,5]; batch 0 sum = 0+1+2 = 3, batch 1 sum = 3+4+5 = 12
     let input = arange(6, &[2, 3, 1]);
-    let output = run::<B, T>(&OpKind::SumAxis(1, false), &Layout::new((2, 1)), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::SumAxis(1, false)),
+        &Layout::new((2, 1)),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[3.0, 12.0]));
 }
 
@@ -535,7 +729,11 @@ fn sum_axis_middle_3d<B: Backend, T: Case<B>>() {
 fn max_1d<B: Backend, T: Case<B>>() {
     // max of [0,1,2,3,4] = 4
     let input = arange(5, &[5]);
-    let output = run::<B, T>(&OpKind::Max, &Layout::new(1), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::Max),
+        &Layout::new(1),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[4.0]));
 }
 
@@ -543,28 +741,44 @@ fn max_non_contiguous<B: Backend, T: Case<B>>() {
     // Column 0 of [[0,1,2],[3,4,5]] is [0,3] → max = 3
     let base: TensorData<T> = arange(6, &[2, 3]);
     let input = base.slice(s![.., 0..1]);
-    let output = run::<B, T>(&OpKind::Max, &Layout::new(1), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::Max),
+        &Layout::new(1),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[3.0]));
 }
 
 fn max_axis_0_2d<B: Backend, T: Case<B>>() {
     // [[0,1],[2,3],[4,5]] max axis 0 → [4, 5]
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::MaxAxis(0, false), &Layout::new(2), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::MaxAxis(0, false)),
+        &Layout::new(2),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[4.0, 5.0]));
 }
 
 fn max_axis_1_2d<B: Backend, T: Case<B>>() {
     // [[0,1],[2,3],[4,5]] max axis 1 → [1, 3, 5]
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::MaxAxis(1, false), &Layout::new(3), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::MaxAxis(1, false)),
+        &Layout::new(3),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[1.0, 3.0, 5.0]));
 }
 
 fn max_axis_negative<B: Backend, T: Case<B>>() {
     // axis=-1 on [3,2] resolves to axis 1: same result as max_axis_1_2d
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::MaxAxis(-1, false), &Layout::new(3), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::MaxAxis(-1, false)),
+        &Layout::new(3),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[1.0, 3.0, 5.0]));
 }
 
@@ -573,7 +787,11 @@ fn max_axis_negative<B: Backend, T: Case<B>>() {
 fn mean_1d<B: Backend, T: Case<B>>() {
     // mean of [0,1,2,3,4] = 2.0
     let input = arange(5, &[5]);
-    let output = run::<B, T>(&OpKind::Mean, &Layout::new(1), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::Mean),
+        &Layout::new(1),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[2.0]));
 }
 
@@ -581,28 +799,44 @@ fn mean_non_contiguous<B: Backend, T: Case<B>>() {
     // Column 0 of [[0,1,2],[3,4,5]] is [0,3] → mean = 1.5
     let base: TensorData<T> = arange(6, &[2, 3]);
     let input = base.slice(s![.., 0..1]);
-    let output = run::<B, T>(&OpKind::Mean, &Layout::new(1), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::Mean),
+        &Layout::new(1),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[1.5]));
 }
 
 fn mean_axis_0_2d<B: Backend, T: Case<B>>() {
     // [[0,1],[2,3],[4,5]] mean axis 0 → [2.0, 3.0]
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::MeanAxis(0, false), &Layout::new(2), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::MeanAxis(0, false)),
+        &Layout::new(2),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[2.0, 3.0]));
 }
 
 fn mean_axis_1_2d<B: Backend, T: Case<B>>() {
     // [[0,1],[2,3],[4,5]] mean axis 1 → [0.5, 2.5, 4.5]
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::MeanAxis(1, false), &Layout::new(3), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::MeanAxis(1, false)),
+        &Layout::new(3),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[0.5, 2.5, 4.5]));
 }
 
 fn mean_axis_negative<B: Backend, T: Case<B>>() {
     // axis=-1 on [3,2] resolves to axis 1: same result as mean_axis_1_2d
     let input = arange(6, &[3, 2]);
-    let output = run::<B, T>(&OpKind::MeanAxis(-1, false), &Layout::new(3), &[input]);
+    let output = run::<B, T>(
+        &OpKind::Reduction(Reduction::MeanAxis(-1, false)),
+        &Layout::new(3),
+        &[input],
+    );
     assert_eq!(output.data(), &vals(&[0.5, 2.5, 4.5]));
 }
 

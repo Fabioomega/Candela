@@ -20,22 +20,27 @@ pub enum OpKindScalar<T> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum OpKind<T> {
+pub enum References {
     NoOp,
-    ScalarOp(OpKindScalar<T>),
-    FusedScalar(Box<[OpKindScalar<T>]>),
     View,
     Slice,
     Transpose,
     TransposeAxes,
     Broadcast,
-    MatMul(T),             // a*(A @ B)
-    MatMulSum(T, T, Sign), // a*(A @ B) +/- b * C
-    AsContiguous,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Elementwise<T> {
+    ScalarOp(OpKindScalar<T>),
+    FusedScalar(Box<[OpKindScalar<T>]>),
     Add,
     Sub,
     Mul,
     Div,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reduction {
     Sum,
     SumAxis(isize, bool),
     Mean,
@@ -44,30 +49,60 @@ pub enum OpKind<T> {
     MaxAxis(isize, bool),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Contraction<T> {
+    MatMul(T),             // a*(A @ B)
+    MatMulSum(T, T, Sign), // a*(A @ B) +/- b * C
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Transform {
+    AsContiguous,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OpKind<T> {
+    References(References),
+    Elementwise { arity: u8, e: Elementwise<T> },
+    Reduction(Reduction),
+    Contraction(Contraction<T>),
+    Transform(Transform),
+}
+
 impl<T> OpKind<T> {
     pub fn as_str(&self) -> &'static str {
         match self {
-            OpKind::NoOp => "NoOp",
-            OpKind::ScalarOp(_) => "ScalarOp",
-            OpKind::FusedScalar(_) => "FusedScalar",
-            OpKind::View => "View",
-            OpKind::Slice => "Slice",
-            OpKind::Transpose => "Transpose",
-            OpKind::TransposeAxes => "TransposeAxes",
-            OpKind::Broadcast => "Broadcast",
-            OpKind::MatMul(_) => "MatMul",
-            OpKind::MatMulSum(_, _, _) => "MatMulSum",
-            OpKind::AsContiguous => "AsContiguous",
-            OpKind::Add => "Add",
-            OpKind::Sub => "Sub",
-            OpKind::Mul => "Mul",
-            OpKind::Div => "Div",
-            OpKind::Sum => "Sum",
-            OpKind::SumAxis(_, _) => "SumAxis",
-            OpKind::Mean => "Mean",
-            OpKind::MeanAxis(_, _) => "MeanAxis",
-            OpKind::Max => "Max",
-            OpKind::MaxAxis(_, _) => "MaxAxis",
+            OpKind::References(view) => match view {
+                References::NoOp => "NoOp",
+                References::View => "View",
+                References::Slice => "Slice",
+                References::Transpose => "Transpose",
+                References::TransposeAxes => "TransposeAxes",
+                References::Broadcast => "Broadcast",
+            },
+            OpKind::Elementwise { e, .. } => match e {
+                Elementwise::ScalarOp(_) => "ScalarOp",
+                Elementwise::FusedScalar(_) => "FusedScalar",
+                Elementwise::Mul => "Mul",
+                Elementwise::Div => "Div",
+                Elementwise::Add => "Add",
+                Elementwise::Sub => "Sub",
+            },
+            OpKind::Reduction(red) => match red {
+                Reduction::Sum => "Sum",
+                Reduction::SumAxis(_, _) => "SumAxis",
+                Reduction::Max => "Max",
+                Reduction::MaxAxis(_, _) => "MaxAxis",
+                Reduction::Mean => "Mean",
+                Reduction::MeanAxis(_, _) => "MeanAxis",
+            },
+            OpKind::Contraction(mat) => match mat {
+                Contraction::MatMul(_) => "MatMul",
+                Contraction::MatMulSum(_, _, _) => "MatMulSum",
+            },
+            OpKind::Transform(trans) => match trans {
+                Transform::AsContiguous => "AsContiguous",
+            },
         }
     }
 }

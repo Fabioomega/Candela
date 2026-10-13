@@ -106,10 +106,11 @@ fn run_shapes<T, B, F>(
     for case in shape_cases::<T, B, F>(specs, builder) {
         if report {
             let m = case.skeleton.memory_report();
-            eprintln!(
-                "[{name}] {cell} {}: buffers={:?} peak={}B",
-                case.label, m.allocated_buffers_size, m.peak_memory_usage
-            );
+            todo!("Memory report is not fixed!");
+            // eprintln!(
+            //     "[{name}] {cell} {}: buffers={:?} peak={}B",
+            //     case.label, m.allocated_buffers_size, m.peak_memory_usage
+            // );
         }
 
         g.throughput(case.throughput.clone());
