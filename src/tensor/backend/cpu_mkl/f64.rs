@@ -8,7 +8,7 @@ use crate::tensor::backend::cpu_mkl::kernels::compute_matmul_sum;
 use crate::tensor::backend::cpu_mkl::mkl_extension::cblas_dgemm_batch_strided;
 use crate::tensor::mem_formats::layout::Layout;
 use crate::tensor::ops::def_op::{
-    Elementwise, MatMul, OpKind, OpKindScalar, Reduction, Sign, Transform,
+    Contraction, Elementwise, OpKind, OpKindScalar, Reduction, Sign, Transform,
 };
 use crate::tensor::storage::TensorData;
 use intel_mkl_sys::{vdExp, vdLn, vdLog2, vdTanh};
@@ -228,8 +228,8 @@ pub(crate) fn compute_op(
                 compute_mean_axis(inputs, axis, output_buffer, output_layout);
             }
         },
-        OpKind::MatMul(mat) => match mat {
-            MatMul::MatMul(a) => compute_matmul_sum(
+        OpKind::Contraction(mat) => match mat {
+            Contraction::MatMul(a) => compute_matmul_sum(
                 inputs,
                 *a,
                 0.0,
@@ -237,7 +237,7 @@ pub(crate) fn compute_op(
                 false,
                 cblas_dgemm_batch_strided,
             ),
-            MatMul::MatMulSum(a, b, sign) => {
+            Contraction::MatMulSum(a, b, sign) => {
                 let beta = if *sign == Sign::Minus { -*b } else { *b };
                 compute_matmul_sum(
                     inputs,
@@ -249,7 +249,7 @@ pub(crate) fn compute_op(
                 )
             }
         },
-        OpKind::View(_) => {
+        OpKind::References(_) => {
             unreachable!("a reference should never appear here");
         }
     };
