@@ -1,14 +1,12 @@
 use std::iter::zip;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::tensor::allocate::AlignedBuf;
 use crate::tensor::backend::{Backend, ComputeFor, DefaultBackend};
-use crate::tensor::executor::{owned_step, run_plan};
+use crate::tensor::executor::run_plan;
 use crate::tensor::graph::{NodeKind, TensorGraphBaked, TensorGraphNode, TensorGraphSlot};
-use crate::tensor::planner::{
-    ALIGNMENT_BYTES, OutputKind, OwnedComputeKind, OwnedPlan, from_borrowed_core_to_owned,
-    plan_computation,
-};
+use crate::tensor::planner::{ALIGNMENT_BYTES, ExecInstr, ExecutorPlan, InstrId, plan};
 use crate::tensor::storage::TensorData;
 use crate::tensor::traits::{Composable, Numeric, Operand, Promising};
 use crate::{Dimension, Layout, OpError, Tensor, TensorPromise};
@@ -177,15 +175,12 @@ impl<T: std::fmt::Debug, B: Backend> std::fmt::Debug for BakedPromise<T, B> {
 
 impl<T: Clone + PartialEq, B: Backend> BakedPromise<T, B> {
     fn from_node(
-        plan: &Arc<OwnedPlan<T, B>>,
+        plan: &Arc<ExecutorPlan<T>>,
         inputs: Box<[NodeKind<T, B>]>,
-        inputs_idx: Box<[usize]>,
         layout: &Layout,
     ) -> Self {
         Self {
-            graph: Arc::new(TensorGraphBaked::from_node(
-                plan, inputs, inputs_idx, layout,
-            )),
+            graph: Arc::new(TensorGraphBaked::from_node(plan, inputs, layout)),
         }
     }
 
@@ -472,15 +467,16 @@ where
 /// assert!(output_b.is_err());
 /// ```
 pub struct Skeleton<T, B: Backend = DefaultBackend> {
-    plan: Arc<OwnedPlan<T, B>>,
-    declared_slots: Vec<(usize, Layout)>,
+    plan: Arc<ExecutorPlan<T>>,
+    declared_layouts: Box<[Layout]>,
     layout: Layout,
+    backend: PhantomData<B>,
 }
 
 impl<T, B: Backend> std::fmt::Debug for Skeleton<T, B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Skeleton")
-            .field("declared_slots", &self.declared_slots)
+            .field("declared_slots", &self.declared_layouts)
             .field("layout", &self.layout)
             .finish_non_exhaustive()
     }
@@ -491,11 +487,11 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
         node: &TensorGraphNode<T, B>,
         declared_slots: Vec<(usize, Layout)>,
     ) -> Result<Self, OpError> {
-        let plan = plan_computation(node);
+        let mut plan = plan(node);
 
-        if plan.external_inputs.len() != declared_slots.len() {
+        if plan.externals.len() != declared_slots.len() {
             return Err(OpError::IncorrectSlotAmount(
-                plan.external_inputs.len(),
+                plan.externals.len(),
                 declared_slots.len(),
             ));
         }
@@ -503,10 +499,10 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
         // Every declared slot must correspond to a slot the plan actually needs.
         // Match them up by id, removing each as it's found so duplicates are handled
         // correctly; a declared slot with no match was never used in the graph.
-        let mut external_ids: Vec<usize> = plan.external_inputs.clone();
+        let mut external_ids = plan.externals.clone();
 
         for (slot_id, _) in &declared_slots {
-            match external_ids.iter().position(|id| id == slot_id) {
+            match external_ids.iter().position(|(id, _)| id == slot_id) {
                 Some(pos) => {
                     external_ids.swap_remove(pos);
                 }
@@ -514,10 +510,23 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
             }
         }
 
+        plan.externals.sort_by_cached_key(|(id, _)| {
+            declared_slots
+                .iter()
+                .position(|(x, _)| x == id)
+                .unwrap_or(usize::MAX)
+        });
+
+        let declared_slots = declared_slots
+            .into_iter()
+            .map(|(_, layout)| layout)
+            .collect();
+
         Ok(Self {
-            plan: Arc::new(from_borrowed_core_to_owned(plan)),
-            declared_slots,
+            plan: Arc::new(plan),
+            declared_layouts: declared_slots,
             layout: node.layout().clone(),
+            backend: PhantomData {},
         })
     }
 
@@ -552,29 +561,32 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
     /// # Ok::<(), candela::OpError>(())
     /// ```
     pub fn run(&self, inputs: &[&Tensor<T, B>]) -> Result<Tensor<T, B>, OpError> {
-        if inputs.len() != self.declared_slots.len() {
+        if inputs.len() != self.declared_layouts.len() {
             return Err(OpError::IncorrectSlotAmount(
-                self.declared_slots.len(),
+                self.declared_layouts.len(),
                 inputs.len(),
             ));
         }
 
-        for ((i, t), (_, layout)) in zip(inputs.iter().enumerate(), self.declared_slots.iter()) {
+        for ((i, t), layout) in zip(inputs.iter().enumerate(), self.declared_layouts.iter()) {
             if t.layout() != layout {
                 return Err(OpError::NotSameLayoutAtSlot(i));
             }
         }
 
-        let external: Vec<(usize, TensorData<T>)> = zip(inputs.iter(), self.declared_slots.iter())
-            .map(|(t, (id, _))| (*id, t.graph.compute()))
-            .collect();
+        let external: Vec<(InstrId, TensorData<T>)> =
+            zip(inputs.iter(), self.plan.externals.iter())
+                .map(|(t, (_, id))| (*id, t.graph.compute()))
+                .collect();
 
         let allocated_arena: AlignedBuf<T> = AlignedBuf::new(self.plan.arena_size, ALIGNMENT_BYTES);
 
         let output = run_plan(
-            &mut self.plan.plan.iter().map(owned_step),
-            self.plan.root_id,
+            &self.plan.instr,
             external,
+            self.plan.root_id,
+            self.plan.root_len,
+            Vec::new(),
             allocated_arena.as_ptr(),
         );
 
@@ -625,26 +637,24 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
         &self,
         inputs: &[&C],
     ) -> Result<BakedPromise<T, B>, OpError> {
-        if inputs.len() != self.declared_slots.len() {
+        if inputs.len() != self.declared_layouts.len() {
             return Err(OpError::IncorrectSlotAmount(
-                self.declared_slots.len(),
+                self.declared_layouts.len(),
                 inputs.len(),
             ));
         }
 
-        for ((i, t), (_, layout)) in zip(inputs.iter().enumerate(), self.declared_slots.iter()) {
+        for ((i, t), layout) in zip(inputs.iter().enumerate(), self.declared_layouts.iter()) {
             if t.layout() != layout {
                 return Err(OpError::NotSameLayoutAtSlot(i));
             }
         }
 
-        let inputs_idx: Box<[usize]> = self.declared_slots.iter().map(|(id, _)| *id).collect();
-        let inputs: Vec<NodeKind<T, B>> = inputs.iter().map(|x| x.to_node()).collect();
+        let inputs: Box<[NodeKind<T, B>]> = inputs.iter().map(|x| x.to_node()).collect();
 
         Ok(BakedPromise::from_node(
             &self.plan.clone(),
-            inputs.into_boxed_slice(),
-            inputs_idx,
+            inputs,
             &self.layout,
         ))
     }
@@ -689,59 +699,27 @@ impl<T, B: Backend> Dimension for Skeleton<T, B> {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryMetrics {
-    /// the size of the allocated (in bytes)
-    arena_size: usize,
+    /// the size of the arena for intermediaries
+    arena_bytes: usize,
+    /// same as [`arena_bytes`] but with alignment requirements
+    arena_aligned_bytes: usize,
+    // the size of the output
+    output_bytes: usize,
+    // same as [`output_bytes`] but with alignment requirements
+    output_aligned_bytes: usize,
+    // the size of all edges and filled caches
+    captured_bytes: usize,
 }
 
 impl<T, B: Backend> Skeleton<T, B> {
-    fn memory_report_plan(&self, root_id: usize, plan: &[OwnedComputeKind<T, B>]) -> MemoryMetrics {
-        for compute_kind in plan.iter() {
-            match compute_kind {
-                OwnedComputeKind::Op {
-                    node,
-                    output,
-                    resolved_inputs,
-                    dealloc_after,
-                } => match output {
-                    OutputKind::Allocate(size) => {}
-                    OutputKind::Region { offset, len } => {
-                        todo!();
-                    }
-                    OutputKind::InPlaceIdx { idx, .. } => {}
-                    OutputKind::Reference(_) => {}
-                },
-                OwnedComputeKind::CachedOp {
-                    cache,
-                    output,
-                    resolved_inputs,
-                    dealloc_after,
-                    ..
-                } => {
-                    if cache.is_cache_filled() {
-                        // If the cache is filled the planner assigns no allocations but, in case of data races,
-                        // the planner saw an unfilled cache. Then, it emits something that is not an Allocate.
-                        // In that case, the executor removes the allocation made for the cache.
-                        match output {
-                            OutputKind::InPlaceIdx { idx, .. } => {}
-                            OutputKind::Region { offset, len } => {}
-                            _ => {}
-                        }
-                    } else {
-                        if let OutputKind::Allocate(size) = output {}
-                    }
-                }
-                OwnedComputeKind::Baked {
-                    baked,
-                    dealloc_after,
-                    ..
-                } => {
-                    let report = self.memory_report_plan(baked.plan.root_id, &baked.plan.plan);
-                }
-                OwnedComputeKind::Leaf { .. } => {}
-            }
+    fn memory_report_plan(&self) -> MemoryMetrics {
+        MemoryMetrics {
+            arena_bytes: 0,
+            arena_aligned_bytes: 0,
+            output_bytes: 0,
+            output_aligned_bytes: 0,
+            captured_bytes: 0,
         }
-
-        MemoryMetrics { arena_size: 0 }
     }
 
     /// Reports memory allocations
@@ -767,6 +745,6 @@ impl<T, B: Backend> Skeleton<T, B> {
     /// # Ok::<(), candela::OpError>(())
     /// ```
     pub fn memory_report(&self) -> MemoryMetrics {
-        self.memory_report_plan(self.plan.root_id, &self.plan.plan)
+        self.memory_report_plan()
     }
 }

@@ -30,11 +30,11 @@ pub struct Storage<T> {
     storage: StorageKind<T>,
 }
 
-impl<T: Clone> Storage<T> {
+impl<T> Storage<T> {
     #[inline]
-    pub fn from_scalar(scalar: T, len: usize) -> Self {
+    pub fn empty() -> Self {
         Self {
-            storage: StorageKind::Global(Arc::new(vec![scalar; len])),
+            storage: StorageKind::Global(Arc::new(Vec::new())),
         }
     }
 
@@ -97,6 +97,20 @@ impl<T: Clone> Storage<T> {
     }
 
     #[inline]
+    pub fn is_arena_backed(&self) -> bool {
+        matches!(self.storage, StorageKind::Arena { .. })
+    }
+}
+
+impl<T: Clone> Storage<T> {
+    #[inline]
+    pub fn from_scalar(scalar: T, len: usize) -> Self {
+        Self {
+            storage: StorageKind::Global(Arc::new(vec![scalar; len])),
+        }
+    }
+
+    #[inline]
     pub fn deep_clone(&self) -> Self {
         if let StorageKind::Global(buffer) = &self.storage {
             let b = buffer.to_vec();
@@ -105,14 +119,9 @@ impl<T: Clone> Storage<T> {
             unreachable!("this function can only be called when the buffer is not arena-based");
         }
     }
-
-    #[inline]
-    pub fn is_arena_backed(&self) -> bool {
-        matches!(self.storage, StorageKind::Arena { .. })
-    }
 }
 
-impl<T: Clone> Clone for Storage<T> {
+impl<T> Clone for Storage<T> {
     fn clone(&self) -> Self {
         match &self.storage {
             StorageKind::Global(buffer) => Storage::from_arc(buffer.clone()),

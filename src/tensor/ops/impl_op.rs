@@ -324,6 +324,19 @@ where
     }
 }
 
+fn compact_impl<T, B, D>(source: &D) -> TensorPromise<T, B>
+where
+    T: Numeric,
+    B: Backend,
+    D: Operand<T, B>,
+{
+    let node = source.to_node();
+    unsafe {
+        TensorPromise::new(OpKind::Transform(Transform::Compact), Box::new([node]))
+            .unwrap_unchecked()
+    }
+}
+
 //////////////////////////////////////////////////////////////
 
 fn add_scalar_impl<T, B, D>(lhs: &D, rhs: T) -> TensorPromise<T, B>
@@ -1177,6 +1190,44 @@ macro_rules! impl_as_contiguous {
     };
 }
 
+macro_rules! impl_compact {
+    ($ty: ident) => {
+        impl<T, B> $ty<T, B>
+        where
+            T: Numeric,
+            B: Backend,
+        {
+            /// Gives the tensor a contiguous buffer holding exactly its own elements.
+            ///
+            /// Views like [`.slice()`][Self::slice] keep pointing at the buffer they
+            /// came from, so a small slice of a large tensor keeps the whole large
+            /// buffer alive. `compact` guarantees the result is contiguous and backed
+            /// by a buffer with no elements beyond its own, so the original buffer
+            /// can be freed.
+            ///
+            /// # Examples
+            ///
+            /// ```
+            /// use candela::{Tensor, s};
+            ///
+            /// let t = Tensor::from_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]);
+            ///
+            /// // The second row is contiguous, but still backed by all six elements.
+            /// let row = t.slice(s![1..2, 0..3]).unwrap().materialize();
+            /// assert_eq!(row.data().len(), 6);
+            ///
+            /// // Compacted, it owns exactly its three elements.
+            /// let c = t.slice(s![1..2, 0..3]).unwrap().compact().materialize();
+            /// assert_eq!(c.data(), &[4.0, 5.0, 6.0]);
+            /// ```
+            #[inline]
+            pub fn compact(&self) -> <$ty<T, B> as UnaryResult<T, B>>::Output {
+                <$ty<T, B> as UnaryResult<T, B>>::wrap(compact_impl(self))
+            }
+        }
+    };
+}
+
 macro_rules! impl_broadcast {
     ($ty:ident) => {
         impl<T, B> $ty<T, B>
@@ -1228,6 +1279,7 @@ macro_rules! impl_reshape_like {
         impl_transpose!($ty);
         impl_transpose_axes!($ty);
         impl_as_contiguous!($ty);
+        impl_compact!($ty);
         impl_broadcast!($ty);
     };
 }

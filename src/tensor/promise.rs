@@ -13,7 +13,7 @@ use crate::tensor::definitions::NumberLike;
 use crate::tensor::errors::OpError;
 use crate::tensor::graph::{NodeKind, TensorGraphCacheNode, TensorGraphNode};
 use crate::tensor::mem_formats::layout::Layout;
-use crate::tensor::ops::def_op::{OpKind, References, Transform};
+use crate::tensor::ops::def_op::{OpKind, Transform};
 use crate::tensor::skeleton::{Clean, SkeletonSlot, Tainting};
 use crate::tensor::tensor_interface::Tensor;
 use crate::tensor::traits::{Composable, Dimension, Numeric, Operand, Promising};
@@ -96,11 +96,7 @@ impl<T: Numeric, B: Backend> TensorPromise<T, B> {
 
         let layout = base.layout().clone().with_offset(0);
 
-        CachedTensorPromise::with_layout(
-            OpKind::References(References::NoOp),
-            [NodeKind::Node(base.graph)].into(),
-            layout,
-        )
+        CachedTensorPromise::with_layout([NodeKind::Node(base.graph)].into(), layout)
     }
 }
 
@@ -221,12 +217,8 @@ impl<T: std::fmt::Debug, B: Backend> std::fmt::Debug for CachedTensorPromise<T, 
 }
 
 impl<T: Numeric, B: Backend> CachedTensorPromise<T, B> {
-    pub(crate) fn with_layout(
-        op: OpKind<T>,
-        inputs: Box<[NodeKind<T, B>]>,
-        layout: Layout,
-    ) -> Self {
-        let node = TensorGraphCacheNode::with_layout(op, inputs, layout);
+    pub(crate) fn with_layout(inputs: Box<[NodeKind<T, B>]>, layout: Layout) -> Self {
+        let node = TensorGraphCacheNode::with_layout(inputs, layout);
 
         Self {
             graph: Arc::new(node),

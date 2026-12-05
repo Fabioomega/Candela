@@ -29,7 +29,9 @@ pub fn compute_layout<T: Copy + Debug>(
             op.as_str()
         ),
         OpKind::Transform(t) => match t {
-            Transform::AsContiguous => Ok(Layout::new(inputs[0].shape())),
+            Transform::AsContiguous | Transform::Clone | Transform::Compact => {
+                Ok(Layout::new(inputs[0].shape()))
+            }
         },
         OpKind::Contraction(m) => match m {
             Contraction::MatMul(_) => {

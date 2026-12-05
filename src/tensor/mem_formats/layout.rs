@@ -12,7 +12,7 @@ use crate::tensor::{
 /// A `Layout` bundles the `shape`, the per-axis `stride` (how many buffer
 /// elements to step to advance one index along that axis), an `offset` into the
 /// buffer, and a cached total `len`. Views, slices, transposes, and broadcasts
-/// are all just new layouts over the *same* buffer, which is what makes those
+/// are all just new layouts over the same buffer, which is what makes those
 /// operations zero-copy. See the [layout docs](crate::docs::layout) for the full
 /// model, including the `adj_stride` iteration trick.
 ///
@@ -50,6 +50,9 @@ pub struct Layout {
 pub(crate) fn validate_shape(shape: &[usize]) -> Result<(), OpError> {
     if shape.is_empty() {
         return Err(OpError::ZeroRankShape);
+    }
+    if let Some(idx) = shape.iter().position(|d| *d == 0) {
+        return Err(OpError::ZeroDim(idx));
     }
     Ok(())
 }
@@ -497,8 +500,8 @@ impl Layout {
             let len = self.rank;
 
             let mut acc: usize = 1;
-            for i in 0..len - 2 {
-                acc *= self.shape[i];
+            for dim in self.shape.iter().take(len - 2) {
+                acc *= dim;
             }
 
             [acc, self.shape[len - 2], self.shape[len - 1]]

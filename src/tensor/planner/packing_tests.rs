@@ -1,114 +1,139 @@
 use super::*;
+use crate::tensor::planner::lifetime::Lifetime;
 use proptest::prelude::*;
 
-type SlotSpec = (usize, usize, usize, Option<usize>);
+/// One buffer to pack. `start` and `end` are inclusive instruction positions.
+struct Spec {
+    len: usize,
+    start: usize,
+    end: usize,
+    provenance: BufferProvenance,
+}
 
-fn build(specs: &[SlotSpec]) -> Vec<Slot> {
+/// A buffer that lives on the arena, so the packer has to place it.
+const fn local(len: usize, start: usize, end: usize) -> Spec {
+    Spec {
+        len,
+        start,
+        end,
+        provenance: BufferProvenance::Local,
+    }
+}
+
+/// A buffer backed by memory from somewhere else, so the packer must skip it.
+const fn kept_out(provenance: BufferProvenance, len: usize, start: usize, end: usize) -> Spec {
+    Spec {
+        len,
+        start,
+        end,
+        provenance,
+    }
+}
+
+type Buffers = TiVec<BufferId, Buffer>;
+
+fn build(specs: Vec<Spec>) -> Buffers {
     specs
-        .iter()
-        .map(|&(id, len, start, end)| Slot {
-            id,
-            len,
-            start,
-            end,
+        .into_iter()
+        .map(|s| Buffer {
+            lifetime: Lifetime {
+                start: InstrPos(s.start),
+                end: InstrPos(s.end),
+            },
+            provenance: s.provenance,
+            len: s.len,
         })
         .collect()
 }
 
-const fn live(id: usize, len: usize, start: usize, end: usize) -> SlotSpec {
-    (id, len, start, Some(end))
+fn span(buffers: &Buffers, id: BufferId) -> (usize, usize) {
+    let lifetime = &buffers[id].lifetime;
+    (lifetime.start.0, lifetime.end.0)
 }
 
-const fn eternal(id: usize, len: usize, start: usize) -> SlotSpec {
-    (id, len, start, None)
-}
+fn check_invariants(buffers: &Buffers, alignment: usize) -> PackedBuffersOrder {
+    let packed = greedy_offset_pack_buffers(buffers, alignment);
 
-fn lifetimes_overlap(a: &PackedSlot, b: &PackedSlot) -> bool {
-    a.start <= b.end && b.start <= a.end
-}
+    let mut expected: Vec<usize> = (0..buffers.len())
+        .filter(|&i| {
+            let b = &buffers[BufferId(i)];
+            matches!(b.provenance, BufferProvenance::Local) && b.len > 0
+        })
+        .collect();
+    let mut got: Vec<usize> = packed.offsets.keys().map(|id| id.0).collect();
+    expected.sort_unstable();
+    got.sort_unstable();
+    assert_eq!(
+        expected, got,
+        "the packer must place exactly the non-empty local buffers",
+    );
 
-fn ranges_overlap(a: &PackedSlot, b: &PackedSlot) -> bool {
-    if a.len == 0 || b.len == 0 {
-        return false;
-    }
+    let placed: Vec<(BufferId, usize)> = packed.offsets.iter().map(|(&id, &o)| (id, o)).collect();
 
-    a.offset < b.offset + b.len && b.offset < a.offset + a.len
-}
+    for (i, &(a, a_off)) in placed.iter().enumerate() {
+        for &(b, b_off) in placed.iter().skip(i + 1) {
+            let (a_start, a_end) = span(buffers, a);
+            let (b_start, b_end) = span(buffers, b);
+            let a_len = buffers[a].len;
+            let b_len = buffers[b].len;
 
-fn check_invariants(specs: &[SlotSpec], alignment: usize) -> PackedSlots {
-    let packed = greedy_offset_pack_slots(build(specs), alignment);
+            let alive_together = a_start <= b_end && b_start <= a_end;
+            let share_memory = a_off < b_off + b_len && b_off < a_off + a_len;
 
-    for (i, a) in packed.slots.iter().enumerate() {
-        for b in packed.slots.iter().skip(i + 1) {
             assert!(
-                !(lifetimes_overlap(a, b) && ranges_overlap(a, b)),
-                "slots {} [{}..={}] @ {}..{} and {} [{}..={}] @ {}..{} are alive together \
+                !(alive_together && share_memory),
+                "buffers {} [{}..={}] @ {}..{} and {} [{}..={}] @ {}..{} are alive together \
                  and share memory",
-                a.id,
-                a.start,
-                a.end,
-                a.offset,
-                a.offset + a.len,
-                b.id,
-                b.start,
-                b.end,
-                b.offset,
-                b.offset + b.len,
+                a.0,
+                a_start,
+                a_end,
+                a_off,
+                a_off + a_len,
+                b.0,
+                b_start,
+                b_end,
+                b_off,
+                b_off + b_len,
             );
         }
     }
 
-    for s in &packed.slots {
+    for &(id, offset) in &placed {
+        let len = buffers[id].len;
+
         assert!(
-            s.offset + s.len <= packed.arena_size,
-            "slot {} runs to {} past the arena end {}",
-            s.id,
-            s.offset + s.len,
+            offset + len <= packed.arena_size,
+            "buffer {} runs to {} past the arena end {}",
+            id.0,
+            offset + len,
             packed.arena_size,
         );
 
         assert_eq!(
-            s.offset % alignment,
+            offset % alignment,
             0,
-            "slot {} sits at {}, not a multiple of {}",
-            s.id,
-            s.offset,
+            "buffer {} sits at {}, not a multiple of {}",
+            id.0,
+            offset,
             alignment,
         );
     }
 
-    let high_water = packed
-        .slots
+    let high_water = placed
         .iter()
-        .map(|s| s.offset + s.len)
+        .map(|&(id, offset)| offset + buffers[id].len)
         .max()
         .unwrap_or(0);
     assert_eq!(packed.arena_size, high_water);
 
-    let mut expected: Vec<usize> = specs
-        .iter()
-        .filter(|s| s.3.is_some())
-        .map(|s| s.0)
-        .collect();
-    let mut got: Vec<usize> = packed.slots.iter().map(|s| s.id).collect();
-    expected.sort_unstable();
-    got.sort_unstable();
-    assert_eq!(expected, got);
-
-    assert!(
-        packed.slots.windows(2).all(|w| w[0].offset <= w[1].offset),
-        "output is not sorted by offset",
-    );
-
     packed
 }
 
-fn at(packed: &PackedSlots, id: usize) -> &PackedSlot {
-    packed
-        .slots
-        .iter()
-        .find(|s| s.id == id)
-        .unwrap_or_else(|| panic!("slot {id} was not placed"))
+fn at(packed: &PackedBuffersOrder, id: usize) -> usize {
+    *packed
+        .offsets
+        .get(&BufferId(id))
+        .unwrap_or_else(|| panic!("buffer {id} was not placed"))
 }
 
 #[test]
@@ -153,189 +178,239 @@ fn alignment_of_is_a_power_of_two_block_of_bytes() {
 
 #[test]
 fn empty_input_needs_no_arena() {
-    let packed = check_invariants(&[], 32);
+    let packed = check_invariants(&build(vec![]), 32);
     assert_eq!(packed.arena_size, 0);
-    assert!(packed.slots.is_empty());
+    assert!(packed.offsets.is_empty());
 }
 
 #[test]
-fn a_single_slot_sits_at_the_base() {
-    let packed = check_invariants(&[live(0, 10, 0, 5)], 1);
-    assert_eq!(at(&packed, 0).offset, 0);
+fn a_single_buffer_sits_at_the_base() {
+    let packed = check_invariants(&build(vec![local(10, 0, 5)]), 1);
+    assert_eq!(at(&packed, 0), 0);
     assert_eq!(packed.arena_size, 10);
 }
 
 #[test]
-fn eternal_slots_are_left_out_of_the_arena() {
+fn non_local_buffers_are_left_out_of_the_arena() {
     let packed = check_invariants(
-        &[eternal(0, 1024, 0), eternal(1, 512, 1), eternal(2, 8, 2)],
+        &build(vec![
+            kept_out(BufferProvenance::Global, 1024, 0, 3),
+            kept_out(BufferProvenance::Foreign, 512, 1, 3),
+            kept_out(BufferProvenance::External, 8, 2, 3),
+            kept_out(BufferProvenance::Outside, 64, 3, 3),
+        ]),
         32,
     );
 
-    assert!(packed.slots.is_empty());
+    assert!(packed.offsets.is_empty());
     assert_eq!(packed.arena_size, 0);
 }
 
 #[test]
-fn eternal_slots_do_not_reserve_space_around_live_ones() {
+fn non_local_buffers_do_not_reserve_space_around_local_ones() {
     let packed = check_invariants(
-        &[live(0, 8, 0, 1), eternal(1, 4096, 0), live(2, 8, 2, 3)],
+        &build(vec![
+            local(8, 0, 1),
+            kept_out(BufferProvenance::Foreign, 4096, 0, 3),
+            local(8, 2, 3),
+        ]),
         1,
     );
 
-    assert_eq!(at(&packed, 0).offset, 0);
-    assert_eq!(at(&packed, 2).offset, 0);
+    assert_eq!(at(&packed, 0), 0);
+    assert_eq!(at(&packed, 2), 0);
     assert_eq!(packed.arena_size, 8);
 }
 
 #[test]
-fn zero_length_slots_take_no_space() {
-    let packed = check_invariants(&[live(0, 0, 0, 5), live(1, 0, 0, 5), live(2, 8, 0, 5)], 1);
+fn zero_length_buffers_take_no_space() {
+    let packed = check_invariants(
+        &build(vec![local(0, 0, 5), local(0, 0, 5), local(8, 0, 5)]),
+        1,
+    );
+
+    assert!(!packed.offsets.contains_key(&BufferId(0)));
+    assert!(!packed.offsets.contains_key(&BufferId(1)));
     assert_eq!(packed.arena_size, 8);
 }
 
 #[test]
 fn disjoint_lifetimes_all_share_the_base() {
-    let packed = check_invariants(&[live(0, 8, 0, 1), live(1, 8, 2, 3), live(2, 8, 4, 5)], 1);
+    let packed = check_invariants(
+        &build(vec![local(8, 0, 1), local(8, 2, 3), local(8, 4, 5)]),
+        1,
+    );
 
     for id in 0..3 {
-        assert_eq!(
-            at(&packed, id).offset,
-            0,
-            "slot {id} did not reuse the base"
-        );
+        assert_eq!(at(&packed, id), 0, "buffer {id} did not reuse the base");
     }
     assert_eq!(packed.arena_size, 8);
 }
 
 #[test]
-fn simultaneous_slots_stack() {
-    let packed = check_invariants(&[live(0, 8, 0, 9), live(1, 4, 0, 9), live(2, 2, 0, 9)], 1);
+fn simultaneous_buffers_stack() {
+    let packed = check_invariants(
+        &build(vec![local(8, 0, 9), local(4, 0, 9), local(2, 0, 9)]),
+        1,
+    );
 
-    assert_eq!(at(&packed, 0).offset, 0);
-    assert_eq!(at(&packed, 1).offset, 8);
-    assert_eq!(at(&packed, 2).offset, 12);
+    assert_eq!(at(&packed, 0), 0);
+    assert_eq!(at(&packed, 1), 8);
+    assert_eq!(at(&packed, 2), 12);
     assert_eq!(packed.arena_size, 14);
 }
 
 #[test]
 fn touching_lifetimes_do_not_share() {
-    let packed = check_invariants(&[live(0, 8, 0, 5), live(1, 8, 5, 9)], 1);
+    let packed = check_invariants(&build(vec![local(8, 0, 5), local(8, 5, 9)]), 1);
 
     assert_ne!(
-        at(&packed, 0).offset,
-        at(&packed, 1).offset,
-        "a slot dying at step 5 shared memory with one born at step 5",
+        at(&packed, 0),
+        at(&packed, 1),
+        "a buffer dying at step 5 shared memory with one born at step 5",
     );
     assert_eq!(packed.arena_size, 16);
 }
 
 #[test]
-fn dead_regions_are_reused_by_later_slots() {
+fn dead_regions_are_reused_by_later_buffers() {
     let packed = check_invariants(
-        &[
-            live(0, 1024, 0, 1),
-            live(1, 1, 1, 2),
-            live(2, 1024, 3, 4),
-            live(3, 1, 4, 5),
-        ],
+        &build(vec![
+            local(1024, 0, 1),
+            local(1, 1, 2),
+            local(1024, 3, 4),
+            local(1, 4, 5),
+        ]),
         1,
     );
 
-    assert_eq!(at(&packed, 0).offset, at(&packed, 2).offset);
-    assert_eq!(at(&packed, 1).offset, at(&packed, 3).offset);
+    assert_eq!(at(&packed, 0), at(&packed, 2));
+    assert_eq!(at(&packed, 1), at(&packed, 3));
     assert_eq!(packed.arena_size, 1025);
 }
 
 #[test]
-fn stacked_slots_are_padded_up_to_the_alignment() {
-    let packed = check_invariants(&[live(0, 8, 0, 9), live(1, 8, 0, 9)], 32);
+fn stacked_buffers_are_padded_up_to_the_alignment() {
+    // Both buffers tie on size and birth, so which one lands at the base is
+    // up to the sort; only the pair of offsets is fixed.
+    let packed = check_invariants(&build(vec![local(8, 0, 9), local(8, 0, 9)]), 32);
 
-    assert_eq!(at(&packed, 0).offset, 0);
-    assert_eq!(at(&packed, 1).offset, 32);
+    let mut offsets = [at(&packed, 0), at(&packed, 1)];
+    offsets.sort_unstable();
+
+    assert_eq!(offsets, [0, 32]);
     assert_eq!(packed.arena_size, 40);
 }
 
 #[test]
 fn reuse_still_starts_at_the_base_under_alignment() {
-    let packed = check_invariants(&[live(0, 8, 0, 1), live(1, 8, 2, 3)], 32);
+    let packed = check_invariants(&build(vec![local(8, 0, 1), local(8, 2, 3)]), 32);
 
-    assert_eq!(at(&packed, 0).offset, 0);
-    assert_eq!(at(&packed, 1).offset, 0);
+    assert_eq!(at(&packed, 0), 0);
+    assert_eq!(at(&packed, 1), 0);
 }
 
 // Occupied over one window: [0,10), [14,20), [30,40).
 // Gaps: 4 elements at 10, 10 elements at 20.
-fn gapped_skyline() -> Vec<PackedSlot> {
-    vec![
-        PackedSlot {
-            id: 0,
-            start: 0,
-            end: 9,
+fn gapped_skyline() -> (Buffers, Vec<PackedBuffer>) {
+    let buffers = build(vec![local(10, 0, 9), local(6, 0, 9), local(10, 0, 9)]);
+
+    let slots = vec![
+        PackedBuffer {
+            buffer: BufferId(0),
             offset: 0,
-            len: 10,
         },
-        PackedSlot {
-            id: 1,
-            start: 0,
-            end: 9,
+        PackedBuffer {
+            buffer: BufferId(1),
             offset: 14,
-            len: 6,
         },
-        PackedSlot {
-            id: 2,
-            start: 0,
-            end: 9,
+        PackedBuffer {
+            buffer: BufferId(2),
             offset: 30,
-            len: 10,
         },
-    ]
+    ];
+
+    (buffers, slots)
+}
+
+fn fit_skyline(start: usize, end: usize, len: usize, alignment: usize) -> usize {
+    let (buffers, slots) = gapped_skyline();
+    fit_len(
+        &slots,
+        InstrPos(start),
+        InstrPos(end),
+        len,
+        alignment,
+        &buffers,
+    )
 }
 
 #[test]
 fn fit_len_prefers_the_tighter_gap() {
-    assert_eq!(fit_len(&gapped_skyline(), 0, 9, 3, 1), 10);
+    assert_eq!(fit_skyline(0, 9, 3, 1), 10);
 }
 
 #[test]
 fn fit_len_takes_a_gap_it_exactly_fills() {
-    assert_eq!(fit_len(&gapped_skyline(), 0, 9, 4, 1), 10);
+    assert_eq!(fit_skyline(0, 9, 4, 1), 10);
 }
 
 #[test]
 fn fit_len_skips_a_gap_one_element_too_small() {
-    assert_eq!(fit_len(&gapped_skyline(), 0, 9, 5, 1), 20);
+    assert_eq!(fit_skyline(0, 9, 5, 1), 20);
 }
 
 #[test]
 fn fit_len_appends_when_no_gap_is_big_enough() {
-    assert_eq!(fit_len(&gapped_skyline(), 0, 9, 11, 1), 40);
+    assert_eq!(fit_skyline(0, 9, 11, 1), 40);
 }
 
 #[test]
-fn fit_len_ignores_slots_that_are_not_alive_together() {
-    assert_eq!(fit_len(&gapped_skyline(), 20, 30, 11, 1), 0);
+fn fit_len_ignores_buffers_that_are_not_alive_together() {
+    assert_eq!(fit_skyline(20, 30, 11, 1), 0);
 }
 
 #[test]
 fn fit_len_aligns_the_gap_it_picks() {
-    assert_eq!(fit_len(&gapped_skyline(), 0, 9, 3, 4) % 4, 0);
+    assert_eq!(fit_skyline(0, 9, 3, 4) % 4, 0);
+}
+
+/// Raw generated buffer: `(len, start, end, provenance roll)`.
+type RawSpec = (usize, usize, usize, u8);
+
+/// Rolls 0..=3 pick one of the four non-local provenances; anything higher is local.
+fn provenance_from(roll: u8) -> BufferProvenance {
+    match roll {
+        0 => BufferProvenance::Global,
+        1 => BufferProvenance::Foreign,
+        2 => BufferProvenance::External,
+        3 => BufferProvenance::Outside,
+        _ => BufferProvenance::Local,
+    }
+}
+
+fn build_raw(raw: &[RawSpec]) -> Buffers {
+    build(
+        raw.iter()
+            .map(|&(len, start, end, roll)| Spec {
+                len,
+                start,
+                end,
+                provenance: provenance_from(roll),
+            })
+            .collect(),
+    )
 }
 
 prop_compose! {
-    fn arb_specs(max_slots: usize)(
+    fn arb_specs(max_buffers: usize)(
         raw in prop::collection::vec(
-            (0usize..64, 0usize..24, 0usize..24, 0u8..8),
-            1..=max_slots,
+            (0usize..64, 0usize..24, 0usize..24, 0u8..12),
+            1..=max_buffers,
         )
-    ) -> Vec<SlotSpec> {
-        raw.iter()
-            .enumerate()
-            .map(|(i, &(len, a, b, eternal_roll))| {
-                let (start, end) = (a.min(b), a.max(b));
-                let end = if eternal_roll == 0 { None } else { Some(end) };
-                (i, len, start, end)
-            })
+    ) -> Vec<RawSpec> {
+        raw.into_iter()
+            .map(|(len, a, b, roll)| (len, a.min(b), a.max(b), roll))
             .collect()
     }
 }
@@ -343,40 +418,41 @@ prop_compose! {
 proptest! {
     #[test]
     fn packing_never_overlaps(specs in arb_specs(24), shift in 0u32..8) {
-        check_invariants(&specs, 1usize << shift);
+        check_invariants(&build_raw(&specs), 1usize << shift);
     }
 
     #[test]
     fn packing_never_exceeds_the_unpacked_total(specs in arb_specs(24), shift in 0u32..8) {
         let alignment = 1usize << shift;
-        let packed = greedy_offset_pack_slots(build(&specs), alignment);
+        let buffers = build_raw(&specs);
+        let packed = greedy_offset_pack_buffers(&buffers, alignment);
 
-        let unpacked: usize = specs
+        let unpacked: usize = buffers
             .iter()
-            .filter(|s| s.3.is_some())
-            .map(|s| align_up(s.1, alignment))
+            .filter(|b| matches!(b.provenance, BufferProvenance::Local))
+            .map(|b| align_up(b.len, alignment))
             .sum();
 
         prop_assert!(
             packed.arena_size <= unpacked,
-            "packed to {} but {} would fit every slot separately",
+            "packed to {} but {} would fit every buffer separately",
             packed.arena_size,
             unpacked,
         );
     }
 
     #[test]
-    fn fully_sequential_slots_need_only_the_largest(
+    fn fully_sequential_buffers_need_only_the_largest(
         lens in prop::collection::vec(1usize..512, 1..12),
         shift in 0u32..8,
     ) {
-        let specs: Vec<SlotSpec> = lens
+        let specs: Vec<Spec> = lens
             .iter()
             .enumerate()
-            .map(|(i, &len)| live(i, len, i * 2, i * 2 + 1))
+            .map(|(i, &len)| local(len, i * 2, i * 2 + 1))
             .collect();
 
-        let packed = check_invariants(&specs, 1usize << shift);
+        let packed = check_invariants(&build(specs), 1usize << shift);
 
         prop_assert_eq!(packed.arena_size, *lens.iter().max().unwrap());
     }

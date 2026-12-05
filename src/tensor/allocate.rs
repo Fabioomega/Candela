@@ -9,6 +9,7 @@ use std::ptr::NonNull;
 /// Zero-sized allocations (`len == 0`, or `T` being a ZST) never touch the
 /// allocator: the buffer holds a dangling-but-correctly-aligned pointer and
 /// `drop` does nothing.
+#[allow(dead_code)]
 pub struct AlignedBuf<T> {
     ptr: NonNull<T>,
     len: usize,
@@ -66,17 +67,20 @@ impl<T> AlignedBuf<T> {
     }
 
     /// Number of `T` slots requested.
+    #[allow(dead_code)]
     #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// True when nothing was actually allocated (`len == 0` or `T` is a ZST).
+    #[allow(dead_code)]
     #[inline]
     pub fn is_dangling(&self) -> bool {
         self.layout.size() == 0
@@ -86,6 +90,7 @@ impl<T> AlignedBuf<T> {
     /// All `len` elements must have been initialized, and no `&mut` to them
     /// may exist for the lifetime of the returned slice.
     #[inline]
+    #[allow(dead_code)]
     pub unsafe fn assume_init_slice(&self) -> &[T] {
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
@@ -94,6 +99,7 @@ impl<T> AlignedBuf<T> {
     /// All `len` elements must have been initialized, and no other reference
     /// to them may exist for the lifetime of the returned slice.
     #[inline]
+    #[allow(dead_code)]
     pub unsafe fn assume_init_slice_mut(&mut self) -> &mut [T] {
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }

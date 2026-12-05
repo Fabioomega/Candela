@@ -54,7 +54,7 @@ impl<'a, T, B: Backend> Iterator for TopologicalSortIter<'a, T, B> {
                 NodeKind::Cache(cache) => {
                     if !cache.is_cache_filled() {
                         self.stack
-                            .extend(cache.get_node().inputs.iter().rev().map(|i| (i, false)))
+                            .extend(cache.inputs.iter().rev().map(|i| (i, false)))
                     }
                 }
                 NodeKind::Baked(baked) => {
@@ -82,6 +82,13 @@ impl<'a, T, B: Backend> Iterator for TopologicalSortIter<'a, T, B> {
 /// If a cache node and a regular node share the same ID in the same DAG, the
 /// regular node wins and the cache is ignored for that branch. This is a known
 /// edge case - avoid constructing graphs where this can happen.
+// TODO: The current behavior of filled caches vs non-filled caches for
+// duplicated nodes is garbage. While a unfilled cache can own the cache
+// of an already filled cache with the same id, the topological sort still
+// adds unnecessary nodes to the compute path. DCE could solve that issue but
+// is it worthwhile for such a niche case? An alternative would be to make the
+// sort more complicated tracking cache nodes differently. We probably should fix
+// this if we ever add hash consing for deduplication.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(

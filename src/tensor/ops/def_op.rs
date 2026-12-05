@@ -58,6 +58,8 @@ pub enum Contraction<T> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Transform {
     AsContiguous,
+    Clone,
+    Compact,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +104,8 @@ impl<T> OpKind<T> {
             },
             OpKind::Transform(trans) => match trans {
                 Transform::AsContiguous => "AsContiguous",
+                Transform::Clone => "Copy",
+                Transform::Compact => "Compact",
             },
         }
     }

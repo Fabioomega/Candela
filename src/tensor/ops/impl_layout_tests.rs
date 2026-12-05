@@ -1,6 +1,6 @@
 use super::*;
 use crate::tensor::errors::OpError;
-use crate::tensor::ops::def_op::{Elementwise, OpKindScalar, References, Sign};
+use crate::tensor::ops::def_op::{Elementwise, OpKindScalar, Sign};
 
 // ── scalar / noop ops ─────────────────────────────────────────────────────────
 
@@ -142,6 +142,29 @@ fn as_contiguous_output_layout() {
     assert_eq!(result.shape(), &[4, 3]);
     assert!(result.is_contiguous());
     assert_eq!(result.stride(), &[3_i32, 1]);
+}
+
+#[test]
+fn compact_output_layout() {
+    let transposed = Layout::new((3, 4)).transpose(); // shape [4,3], stride [1,4] - not contiguous
+    let result =
+        compute_layout::<f64>(&OpKind::Transform(Transform::Compact), &[&transposed]).unwrap();
+    assert_eq!(result.shape(), &[4, 3]);
+    assert!(result.is_contiguous());
+    assert_eq!(result.stride(), &[3_i32, 1]);
+    assert_eq!(result.offset(), 0);
+}
+
+#[test]
+fn compact_expands_broadcast() {
+    // A broadcast is not compacted in place: every repeated element gets its own slot.
+    let broadcast = Layout::new((1, 3)).broadcast((4, 3)).unwrap(); // stride [0,1]
+    let result =
+        compute_layout::<f64>(&OpKind::Transform(Transform::Compact), &[&broadcast]).unwrap();
+    assert_eq!(result.shape(), &[4, 3]);
+    assert!(result.is_contiguous());
+    assert_eq!(result.stride(), &[3_i32, 1]);
+    assert_eq!(result.len(), 12);
 }
 
 // ── MatMulSum layout ──────────────────────────────────────────────────────────

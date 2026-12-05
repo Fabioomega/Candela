@@ -43,6 +43,8 @@ pub enum OpError {
     NotSameBatch(usize, usize),
     /// A 0-D shape (`&[]`) was given; tensors must have rank >= 1.
     ZeroRankShape,
+    /// A shape with zero-sized dimension; tensors with zero-sized dimensions are not supported.
+    ZeroDim(usize),
     // A declared slot was not the same used during construction of the skeleton
     NotSameSlot(usize),
     // The amount of slots provided to the skeleton was different than used
@@ -106,6 +108,13 @@ impl std::fmt::Display for OpError {
                 write!(
                     f,
                     "tensor shape must have rank >= 1 (empty shape `&[]` / 0-D tensors are not supported)"
+                )
+            }
+            OpError::ZeroDim(idx) => {
+                write!(
+                    f,
+                    "shape with zero-sized dimension at idx {}; tensors with zero-sized dimensions are not supported.",
+                    idx
                 )
             }
             OpError::NotSameSlot(slot_idx) => {

@@ -20,12 +20,12 @@ use crate::tensor::allocate::AlignedBuf;
 use crate::tensor::backend::{Backend, ComputeFor};
 use crate::tensor::definitions::NumberLike;
 use crate::tensor::errors::OpError;
-use crate::tensor::executor::{borrowed_step, run_plan};
+use crate::tensor::executor::run_plan;
 use crate::tensor::mem_formats::layout::Layout;
 use crate::tensor::ops::compute_layout;
 use crate::tensor::ops::def_op::OpKind;
 use crate::tensor::ops::fusion::try_fuse;
-use crate::tensor::planner::{ALIGNMENT_BYTES, OwnedPlan, plan_computation};
+use crate::tensor::planner::{ALIGNMENT_BYTES, ExecutorPlan, plan};
 use crate::tensor::storage::TensorData;
 use crate::tensor::traits::{Numeric, Promising};
 
@@ -60,6 +60,21 @@ impl<T, B: Backend> Clone for NodeKind<T, B> {
     }
 }
 
+impl<T: Numeric + ComputeFor<B>, B: Backend> Promising for NodeKind<T, B> {
+    type Output = T;
+
+    fn compute(&self) -> TensorData<T> {
+        match self {
+            NodeKind::Edge(e) => e.compute(),
+            NodeKind::Cache(c) => c.compute(),
+            NodeKind::Node(n) => n.compute(),
+            NodeKind::Slot(_) | NodeKind::Baked(_) => {
+                unreachable!("this should never call compute directly")
+            }
+        }
+    }
+}
+
 impl<T: Debug, B: Backend> Debug for NodeKind<T, B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -74,15 +89,13 @@ impl<T: Debug, B: Backend> Debug for NodeKind<T, B> {
 
 //////////////////////////////////////////////////////////////////////////////////
 
-pub(crate) fn get_inputs_layout<T: NumberLike, B: Backend>(
-    inputs: &[NodeKind<T, B>],
-) -> Box<[&Layout]> {
+pub(crate) fn get_inputs_layout<T, B: Backend>(inputs: &[NodeKind<T, B>]) -> Box<[&Layout]> {
     inputs
         .iter()
         .map(|node| match &node {
-            NodeKind::Edge(edge) => edge.get().layout(),
+            NodeKind::Edge(edge) => edge.data().layout(),
             NodeKind::Node(node) => &node.layout,
-            NodeKind::Cache(cache) => &cache.get_node().layout,
+            NodeKind::Cache(cache) => &cache.layout,
             NodeKind::Slot(slot) => &slot.layout,
             NodeKind::Baked(baked) => &baked.layout,
         })
@@ -114,7 +127,7 @@ impl<T, B: Backend> TensorGraphEdge<T, B> {
         }
     }
 
-    pub fn get(&self) -> &TensorData<T> {
+    pub fn data(&self) -> &TensorData<T> {
         &self.data
     }
 
@@ -162,7 +175,7 @@ impl<T: Numeric, B: Backend> TensorGraphNode<T, B> {
     pub fn new(op: OpKind<T>, inputs: Box<[NodeKind<T, B>]>) -> Result<Self, OpError> {
         let fused = try_fuse(op, inputs);
 
-        let layouts = get_inputs_layout(&fused.inputs);
+        let layouts: Box<[&Layout]> = get_inputs_layout(&fused.inputs);
         let layout = compute_layout(&fused.op, &layouts);
 
         if let Err(err) = layout {
@@ -204,39 +217,19 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> Promising for TensorGraphNode<T,
     type Output = T;
 
     /// Execute the subgraph rooted at this node and return the result.
-    ///
-    /// This is the entry point for `.materialize()`. It calls [`plan_computation`]
-    /// to build a static schedule, then steps through it in order - running each
-    /// op, inserting its result into a live-buffer cache, and dropping entries
-    /// listed in `dealloc_after` immediately so intermediate buffers are freed as
-    /// soon as they're no longer needed.
-    ///
-    /// Four [`OutputKind`] variants drive execution:
-    /// - **Allocate** - allocate a fresh buffer and compute into it.
-    /// - **Buffer reuse** - extract a previously freed buffer from the cache and
-    ///   compute into it without allocating.
-    /// - **In-place** - take one of the op's inputs out of the cache and mutate its
-    ///   buffer directly; only valid when that buffer is uniquely owned.
-    /// - **Reference** - layout-only ops (`View`, `Slice`, `Transpose`) re-point an
-    ///   input at a new layout, copying no elements. The input's handle is cloned and
-    ///   its buffer stays in the cache, shared with the other nodes that read it.
-    ///
-    /// All alias resolution is performed at plan time. Each step's
-    /// `resolved_inputs` contains the concrete `computation_cache` IDs to use.
-    ///
-    /// Leaf tensors (graph inputs) are inserted into `computation_cache` first via
-    /// [`ComputeKind::Leaf`] steps. The result is the buffer left under the plan's
-    /// `root_id` once every step has run.
     fn compute(&self) -> TensorData<T> {
-        let plan = plan_computation(self);
-        debug_assert!(plan.external_inputs.is_empty());
+        let plan = plan(self);
+        debug_assert!(plan.externals.is_empty());
 
         let allocated_arena: AlignedBuf<T> = AlignedBuf::new(plan.arena_size, ALIGNMENT_BYTES);
+        let root_buffer: Vec<T> = Vec::with_capacity(plan.root_len);
 
         run_plan(
-            &mut plan.plan.iter().map(borrowed_step),
-            plan.root_id,
+            &plan.instr,
             Vec::new(),
+            plan.root_id,
+            plan.root_len,
+            root_buffer,
             allocated_arena.as_ptr(),
         )
     }
@@ -266,27 +259,27 @@ impl<T: Debug, B: Backend> Debug for TensorGraphNode<T, B> {
 ///
 /// [`.cache()`]: crate::tensor::promise::TensorPromise::cache
 pub struct TensorGraphCacheNode<T, B: Backend> {
-    node: TensorGraphNode<T, B>,
-    pub(crate) cache: OnceLock<TensorData<T>>,
+    pub(crate) id: usize,
+    pub(crate) inputs: Box<[NodeKind<T, B>]>,
+    pub(crate) layout: Layout,
+    pub(crate) cache: Arc<OnceLock<TensorData<T>>>,
+    marker: PhantomData<B>,
 }
 
 #[allow(private_bounds)]
 impl<T: Numeric, B: Backend> TensorGraphCacheNode<T, B> {
-    pub fn with_layout(op: OpKind<T>, inputs: Box<[NodeKind<T, B>]>, layout: Layout) -> Self {
-        let node = TensorGraphNode::with_layout(op, inputs, layout);
-
+    pub fn with_layout(inputs: Box<[NodeKind<T, B>]>, layout: Layout) -> Self {
         Self {
-            node,
-            cache: OnceLock::new(),
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            inputs,
+            layout,
+            cache: Arc::new(OnceLock::new()),
+            marker: PhantomData {},
         }
     }
 }
 
 impl<T, B: Backend> TensorGraphCacheNode<T, B> {
-    pub fn get_node(&self) -> &TensorGraphNode<T, B> {
-        &self.node
-    }
-
     pub fn is_cache_filled(&self) -> bool {
         self.cache.get().is_some()
     }
@@ -297,7 +290,7 @@ impl<T, B: Backend> TensorGraphCacheNode<T, B> {
 
     #[inline]
     pub(crate) fn layout(&self) -> &Layout {
-        &self.node.layout
+        &self.layout
     }
 }
 
@@ -307,7 +300,7 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> Promising for TensorGraphCacheNo
     fn compute(&self) -> TensorData<T> {
         // TODO: Once the cuda async is implemented, it would be ideal to change this to an async
         // OnceCell from tokio or some other library
-        self.cache.get_or_init(|| self.node.compute()).clone()
+        self.cache.get_or_init(|| self.inputs[0].compute()).clone()
     }
 }
 
@@ -315,9 +308,8 @@ impl<T: Debug, B: Backend> Debug for TensorGraphCacheNode<T, B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "TensorGraphNode {{ id: {:?}, op: {:?},  inputs: [...], cached: {} }}",
-            self.node.id,
-            self.node.op,
+            "TensorGraphNode {{ id: {:?},  inputs: [...], cached: {} }}",
+            self.id,
             self.is_cache_filled()
         )
     }
@@ -357,22 +349,19 @@ impl<T: Debug, B: Backend> Debug for TensorGraphSlot<T, B> {
 pub struct TensorGraphBaked<T, B: Backend> {
     pub(crate) id: usize,
     pub(crate) inputs: Box<[NodeKind<T, B>]>,
-    pub(crate) inputs_ids: Box<[usize]>,
-    pub(crate) plan: Arc<OwnedPlan<T, B>>,
+    pub(crate) plan: Arc<ExecutorPlan<T>>,
     layout: Layout,
 }
 
 impl<T: PartialEq + Clone, B: Backend> TensorGraphBaked<T, B> {
     pub(crate) fn from_node(
-        plan: &Arc<OwnedPlan<T, B>>,
+        plan: &Arc<ExecutorPlan<T>>,
         inputs: Box<[NodeKind<T, B>]>,
-        inputs_ids: Box<[usize]>,
         layout: &Layout,
     ) -> Self {
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             inputs,
-            inputs_ids,
             plan: plan.clone(),
             layout: layout.clone(),
         }

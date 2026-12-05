@@ -1,4 +1,3 @@
-use core::f32;
 use std::iter::zip;
 
 use wide::f32x16;
@@ -193,7 +192,9 @@ pub(crate) fn compute_op(
             Elementwise::Div => compute_elementwise(inputs, output_buffer, |a, b| a / b),
         },
         OpKind::Transform(trans) => match trans {
-            Transform::AsContiguous => clone_to_buffer(&inputs[0], output_buffer),
+            Transform::AsContiguous | Transform::Clone | Transform::Compact => {
+                clone_to_buffer(&inputs[0], output_buffer)
+            }
         },
         OpKind::Reduction(red) => match red {
             Reduction::Sum => compute_reduction(inputs, output_buffer, 0.0, |x, y| x + y),

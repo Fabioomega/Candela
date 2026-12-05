@@ -23,23 +23,10 @@ pub(crate) fn try_fuse<T: Numeric, B: Backend>(
 
     for (idx, inp) in inputs.iter().enumerate() {
         match inp {
-            NodeKind::Edge(_) | NodeKind::Slot(_) | NodeKind::Baked(_) => continue,
-            NodeKind::Node(node) => {
-                let fused = compute_fusion(
-                    &node.op,
-                    &node.inputs,
-                    &current_fusion.op,
-                    &current_fusion.inputs,
-                    idx,
-                );
-
-                if let Some(f) = fused {
-                    current_fusion = f;
-                }
+            NodeKind::Edge(_) | NodeKind::Slot(_) | NodeKind::Baked(_) | NodeKind::Cache(_) => {
+                continue;
             }
-            NodeKind::Cache(cache) => {
-                let node = cache.get_node();
-
+            NodeKind::Node(node) => {
                 let fused = compute_fusion(
                     &node.op,
                     &node.inputs,
@@ -185,7 +172,6 @@ where
                 let other = &inputs2[other];
                 let node = match other {
                     NodeKind::Node(node) => Some(node.as_ref()),
-                    NodeKind::Cache(cache) => Some(cache.get_node()),
                     _ => None,
                 };
 
@@ -223,7 +209,6 @@ where
                 let other = &inputs2[1];
                 let node = match other {
                     NodeKind::Node(node) => Some(node.as_ref()),
-                    NodeKind::Cache(cache) => Some(cache.get_node()),
                     _ => None,
                 };
 

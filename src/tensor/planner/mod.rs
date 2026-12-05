@@ -1,16 +1,14 @@
-mod alias;
-mod owned;
+mod buffer;
+mod canonicalize;
+mod exec;
+mod lifetime;
+mod lower;
 mod packing;
-mod plan;
-mod runtime;
 mod sort;
 
-pub(crate) use owned::{OwnedComputeKind, OwnedPlan, from_borrowed_core_to_owned};
-pub(crate) use plan::ComputeKind;
-pub(crate) use plan::OutputKind;
-pub(crate) use plan::plan_computation;
+pub(crate) use exec::{BakedOutputKind, CacheOutputKind, ExecInstr, ExecKind, OutputKind};
+pub(crate) use lower::{ExecutorPlan, InstrId, NULL_ID, plan};
 
-use crate::Layout;
 use crate::tensor::backend::Backend;
 use crate::tensor::graph::NodeKind;
 
@@ -22,18 +20,7 @@ pub(crate) fn get_id<T, B: Backend>(node: &NodeKind<T, B>) -> usize {
         NodeKind::Edge(edge) => edge.id,
         NodeKind::Slot(slot) => slot.id,
         NodeKind::Node(node) => node.id,
-        NodeKind::Cache(cache) => cache.get_node().id,
+        NodeKind::Cache(cache) => cache.id,
         NodeKind::Baked(baked) => baked.id,
-    }
-}
-
-#[inline]
-pub(crate) fn get_layout<T, B: Backend>(node: &NodeKind<T, B>) -> &Layout {
-    match node {
-        NodeKind::Edge(edge) => edge.layout(),
-        NodeKind::Slot(slot) => slot.layout(),
-        NodeKind::Node(node) => node.layout(),
-        NodeKind::Cache(cache) => cache.get_node().layout(),
-        NodeKind::Baked(baked) => baked.layout(),
     }
 }

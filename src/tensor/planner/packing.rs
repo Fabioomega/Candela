@@ -1,7 +1,11 @@
 use std::cmp::Reverse;
 
+use fx_hash::FxHashMap;
+use typed_index_collections::TiVec;
+
 use crate::tensor::planner::ALIGNMENT_BYTES;
-use crate::tensor::planner::runtime::Slot;
+use crate::tensor::planner::buffer::{Buffer, BufferId, BufferProvenance};
+use crate::tensor::planner::lower::InstrPos;
 
 const fn gcd(mut a: usize, mut b: usize) -> usize {
     while b != 0 {
@@ -21,12 +25,9 @@ pub const fn alignment_of<T>() -> usize {
 
 ////////////////////////////////////////////////////////////////
 
-pub struct PackedSlot {
-    pub id: usize,
-    pub start: usize,
-    pub end: usize,
+pub struct PackedBuffer {
+    pub buffer: BufferId,
     pub offset: usize,
-    pub len: usize,
 }
 
 // Black magic to get alignment for powers of 2
@@ -34,17 +35,26 @@ const fn align_up(offset: usize, align: usize) -> usize {
     (offset + align - 1) & !(align - 1)
 }
 
-fn fit_len(slots: &[PackedSlot], start: usize, end: usize, len: usize, alignment: usize) -> usize {
+fn fit_len(
+    slots: &[PackedBuffer],
+    start: InstrPos,
+    end: InstrPos,
+    len: usize,
+    alignment: usize,
+    bufid2buffer: &TiVec<BufferId, Buffer>,
+) -> usize {
     let mut last_offset: usize = 0;
     let mut best_offset: Option<usize> = None;
     let mut best_gap: usize = usize::MAX;
 
-    for s in slots {
-        if s.start <= end && start <= s.end {
+    for p in slots {
+        let b = &bufid2buffer[p.buffer];
+
+        if b.lifetime.start <= end && start <= b.lifetime.end {
             let aligned_offset = align_up(last_offset, alignment);
 
-            if s.offset > aligned_offset {
-                let gap = s.offset - aligned_offset;
+            if p.offset > aligned_offset {
+                let gap = p.offset - aligned_offset;
 
                 if gap >= len && gap - len < best_gap {
                     best_offset = Some(aligned_offset);
@@ -52,52 +62,72 @@ fn fit_len(slots: &[PackedSlot], start: usize, end: usize, len: usize, alignment
                 }
             }
 
-            last_offset = last_offset.max(s.offset + s.len);
+            last_offset = last_offset.max(p.offset + b.len);
         }
     }
 
     best_offset.unwrap_or_else(|| align_up(last_offset, alignment))
 }
 
-pub struct PackedSlots {
+pub struct PackedBuffersOrder {
     pub arena_size: usize,
-    pub slots: Vec<PackedSlot>,
+    pub offsets: FxHashMap<BufferId, usize>,
 }
 
-pub fn greedy_offset_pack_slots(mut slots: Vec<Slot>, alignment: usize) -> PackedSlots {
+pub fn greedy_offset_pack_buffers(
+    bufid2buffer: &TiVec<BufferId, Buffer>,
+    alignment: usize,
+) -> PackedBuffersOrder {
     debug_assert!(
         alignment.is_power_of_two(),
         "alignment must be a power of two"
     );
 
-    slots.sort_unstable_by_key(|s| (Reverse(s.len), s.start));
+    let mut order: Vec<BufferId> = (0..bufid2buffer.len())
+        .map(BufferId)
+        .filter(|&id| matches!(bufid2buffer[id].provenance, BufferProvenance::Local))
+        .collect();
 
-    let mut packed_slots: Vec<PackedSlot> = Vec::with_capacity(slots.len());
+    order.sort_unstable_by_key(|&id| {
+        let s = &bufid2buffer[id];
+        (Reverse(s.len), s.lifetime.start)
+    });
+
+    let mut packed_order: Vec<PackedBuffer> = Vec::with_capacity(bufid2buffer.len());
     let mut last_offset: usize = 0;
 
-    for s in slots.into_iter() {
-        // Skips packing if the element must live beyond the arena
-        if s.end.is_none() {
+    for id in order.iter() {
+        let buffer = &bufid2buffer[*id];
+
+        if buffer.len == 0 {
             continue;
         }
 
-        let fit = fit_len(&packed_slots, s.start, s.end.unwrap(), s.len, alignment);
-        let packed = PackedSlot {
-            id: s.id,
-            start: s.start,
-            end: s.end.unwrap(),
-            offset: fit,
-            len: s.len,
-        };
-        last_offset = last_offset.max(fit + s.len);
+        let fit = fit_len(
+            &packed_order,
+            buffer.lifetime.start,
+            buffer.lifetime.end,
+            buffer.len,
+            alignment,
+            bufid2buffer,
+        );
 
-        let pos = packed_slots.partition_point(|s| s.offset <= fit);
-        packed_slots.insert(pos, packed);
+        let packed = PackedBuffer {
+            buffer: *id,
+            offset: fit,
+        };
+        last_offset = last_offset.max(fit + buffer.len);
+
+        let pos = packed_order.partition_point(|s| s.offset <= fit);
+        packed_order.insert(pos, packed);
     }
 
-    PackedSlots {
+    PackedBuffersOrder {
         arena_size: last_offset,
-        slots: packed_slots,
+        offsets: packed_order
+            .into_iter()
+            .map(|el| (el.buffer, el.offset))
+            .collect(),
     }
 }
 

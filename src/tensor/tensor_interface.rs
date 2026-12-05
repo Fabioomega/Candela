@@ -71,6 +71,7 @@ impl<T: ComputeFor<B>, B: Backend> Tensor<T, B> {
     #[inline]
     pub fn from_scalar_in(scalar: T, shape: impl IntoShape) -> Self {
         let (rank, shape) = shape.into_shape();
+
         Self {
             graph: Arc::new(TensorGraphEdge::from_tensor_data(TensorData::from_scalar(
                 scalar,
@@ -353,7 +354,31 @@ impl<T: Clone, B: Backend> Tensor<T, B> {
     /// ```
     #[inline]
     pub fn data(&self) -> &[T] {
-        self.graph.get().data()
+        self.graph.data().data()
+    }
+
+    /// Returns `true` if the tensor is contiguous and its buffer holds exactly its
+    /// own elements, nothing more.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use candela::{Dimension, Tensor, s};
+    ///
+    /// let t = Tensor::from_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]);
+    /// assert!(t.is_compact());
+    ///
+    /// // The second row is contiguous, but its buffer still holds all six elements.
+    /// let row = t.slice(s![1..2, 0..3]).unwrap().materialize();
+    /// assert!(row.is_contiguous());
+    /// assert!(!row.is_compact());
+    ///
+    /// assert!(row.compact().materialize().is_compact());
+    /// ```
+    #[inline]
+    pub fn is_compact(&self) -> bool {
+        let data = self.graph.data();
+        data.layout().is_contiguous() && data.layout().len() == data.data().len()
     }
 
     /// Iterate over the tensor's elements in logical (row-major) order.
@@ -372,7 +397,7 @@ impl<T: Clone, B: Backend> Tensor<T, B> {
     /// ```
     #[inline]
     pub fn iter(&self) -> Iter<'_, T> {
-        self.graph.get().iter()
+        self.graph.data().iter()
     }
 
     /// Iterate over the backing buffer using `layout` instead of this tensor's own
@@ -387,7 +412,7 @@ impl<T: Clone, B: Backend> Tensor<T, B> {
     /// undefined behaviour.
     #[inline]
     pub unsafe fn iter_as_layout<'a>(&'a self, layout: &'a Layout) -> Iter<'a, T> {
-        unsafe { self.graph.get().iter_as_layout(layout) }
+        unsafe { self.graph.data().iter_as_layout(layout) }
     }
 
     /// Walk the tensor depth-first, yielding a [`StepInfo`] for each element and
@@ -424,13 +449,13 @@ impl<T: Clone, B: Backend> Tensor<T, B> {
     /// ```
     #[inline]
     pub fn informed_iter(&self) -> InformedIter<'_, T> {
-        self.graph.get().informed_iter()
+        self.graph.data().informed_iter()
     }
 
     /// Makes a deep copy of this tensor.
     #[inline]
     pub fn deep_clone(&self) -> Self {
-        let data = self.graph.get();
+        let data = self.graph.data();
 
         Self {
             graph: Arc::new(TensorGraphEdge::from_tensor_data(data.deep_clone())),
@@ -448,7 +473,7 @@ impl<T: Clone, B: Backend> Tensor<T, B> {
     /// [`Tensor::deep_clone`]: Tensor::deep_clone
     #[inline]
     pub fn clone_detached(&self) -> Self {
-        let data = self.graph.get();
+        let data = self.graph.data();
 
         Self {
             graph: Arc::new(TensorGraphEdge::from_tensor_data(data.clone())),
@@ -625,7 +650,7 @@ impl<T: Numeric, B: Backend> Tensor<T, B> {
     /// ```
     // TODO: Add support for negative indexing
     pub fn get(&self, index: &[usize]) -> Result<&T, OpError> {
-        self.graph.get().get(index)
+        self.graph.data().get(index)
     }
 
     /// Return a reference to the tensor's first element.
@@ -642,7 +667,7 @@ impl<T: Numeric, B: Backend> Tensor<T, B> {
     /// assert_eq!(*total.item(), 10.0);
     /// ```
     pub fn item(&self) -> &T {
-        self.graph.get().item()
+        self.graph.data().item()
     }
 
     /// Creates a [`SkeletonSlot`] shaped like this tensor.
@@ -721,7 +746,7 @@ where
     type Output = T;
 
     fn index(&self, index: &[usize]) -> &Self::Output {
-        &self.graph.get()[index]
+        &self.graph.data()[index]
     }
 }
 
