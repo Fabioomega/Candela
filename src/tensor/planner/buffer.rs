@@ -5,7 +5,7 @@ use typed_index_collections::TiVec;
 use crate::Layout;
 use crate::tensor::ops::def_op::{OpKind, Transform};
 use crate::tensor::planner::lifetime::{InstrLifetime, Lifetime};
-use crate::tensor::planner::lower::{Instr, InstrId, InstrKind, InstrPos, Plan};
+use crate::tensor::planner::lower::{Instr, InstrId, InstrKind, InstrPos, Plan, PlanMetrics};
 enum CacheKind {
     Shared(BufferId),
     Promote(BufferId),
@@ -221,7 +221,11 @@ pub struct Assign {
     pub bufid2buffer: TiVec<BufferId, Buffer>,
 }
 
-pub fn assign_buffer<T: Clone>(plan: &Plan<T>, instr_lifetimes: &InstrLifetime) -> Assign {
+pub fn assign_buffer<T: Clone>(
+    plan: &Plan<T>,
+    instr_lifetimes: &InstrLifetime,
+    metrics: &mut PlanMetrics,
+) -> Assign {
     let mut decisions: TiVec<InstrId, BufferDecision> = TiVec::with_capacity(plan.next_id);
     decisions.resize(plan.next_id, BufferDecision::default());
 
@@ -243,6 +247,8 @@ pub fn assign_buffer<T: Clone>(plan: &Plan<T>, instr_lifetimes: &InstrLifetime) 
                     &mut decisions,
                     &mut bufid2buffer,
                 );
+
+                metrics.captured_len += storage.data().len();
             }
             InstrKind::Op(OpKind::Transform(Transform::Compact)) => {
                 let parent = instr.inputs[0];
@@ -337,7 +343,7 @@ pub fn assign_buffer<T: Clone>(plan: &Plan<T>, instr_lifetimes: &InstrLifetime) 
                     &mut bufid2buffer,
                 );
             }
-            InstrKind::Cache(_, filled) => {
+            InstrKind::Cache(cache, filled) => {
                 if *filled {
                     push_new_buffer(
                         instr,
@@ -348,6 +354,7 @@ pub fn assign_buffer<T: Clone>(plan: &Plan<T>, instr_lifetimes: &InstrLifetime) 
                         &mut bufid2buffer,
                     );
 
+                    metrics.captured_len += cache.get().unwrap().data().len();
                     continue;
                 }
 
@@ -396,8 +403,8 @@ pub fn assign_buffer<T: Clone>(plan: &Plan<T>, instr_lifetimes: &InstrLifetime) 
                 );
             }
             InstrKind::Baked(exec_plan) => {
-                let root_len = exec_plan.root_len;
-                let arena_len = exec_plan.arena_len;
+                let root_len = exec_plan.metrics.root_len;
+                let arena_len = exec_plan.metrics.arena_len;
 
                 match exec_plan.root_kind {
                     RootOut::Outside => {

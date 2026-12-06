@@ -181,22 +181,30 @@ fn lower<T: Clone, B: Backend>(root: &TensorGraphNode<T, B>) -> Plan<T> {
     plan
 }
 
+#[derive(Clone, Default)]
+pub struct PlanMetrics {
+    pub root_len: usize,
+    pub arena_len: usize,
+    pub captured_len: usize,
+}
+
 #[derive(Clone)]
 pub struct ExecutorPlan<T> {
     pub root_id: InstrId,
     pub root_kind: RootOut,
-    pub root_len: usize,
-    pub arena_len: usize,
     pub instr: Vec<ExecInstr<T>>,
     pub externals: Vec<(usize, InstrId)>,
+    pub metrics: PlanMetrics,
 }
 
 pub fn plan<T: Clone, B: Backend>(root: &TensorGraphNode<T, B>) -> ExecutorPlan<T> {
+    let mut metrics = PlanMetrics::default();
+
     let mut canonicalized = canonicalize(lower(root));
 
     let lifetime: InstrLifetime = compute_instr_lifetime(&canonicalized);
 
-    let mut assign = assign_buffer(&canonicalized, &lifetime);
+    let mut assign = assign_buffer(&canonicalized, &lifetime, &mut metrics);
     let (root_kind, root_len) = place_root(&mut canonicalized, &mut assign);
 
     let packed_buffers = greedy_offset_pack_buffers(&assign.bufid2buffer, alignment_of::<T>());
@@ -206,9 +214,12 @@ pub fn plan<T: Clone, B: Backend>(root: &TensorGraphNode<T, B>) -> ExecutorPlan<
     ExecutorPlan {
         root_id: exec.root_id,
         root_kind,
-        root_len,
-        arena_len: packed_buffers.arena_len,
         instr: exec.instr,
         externals: exec.externals,
+        metrics: PlanMetrics {
+            root_len,
+            arena_len: packed_buffers.arena_len,
+            captured_len: metrics.captured_len,
+        },
     }
 }

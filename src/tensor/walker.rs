@@ -545,7 +545,7 @@ pub fn map_chunk<'a, 'b, T: Clone, R, E>(
 }
 
 #[inline]
-pub fn map_chunk_inplace<'a, T: Clone, R, E>(out: &mut [T], l: &Layout, mut ch: R, mut elem: E)
+pub fn map_chunk_inplace<T: Clone, R, E>(out: &mut [T], l: &Layout, mut ch: R, mut elem: E)
 where
     R: FnMut(&mut [T]),
     E: FnMut(T) -> T,
@@ -838,7 +838,7 @@ pub fn map2_rayon<T, F>(
 ///
 /// Assumes the ordering (out, inp) for `f`
 #[inline]
-pub fn map2_inplace<'a, T: Clone, F>(out: &mut [T], inp: &[T], l: &Layout, f: F)
+pub fn map2_inplace<T: Clone, F>(out: &mut [T], inp: &[T], l: &Layout, f: F)
 where
     F: Fn(T, T) -> T,
 {

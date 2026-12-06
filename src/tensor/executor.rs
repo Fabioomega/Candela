@@ -246,22 +246,22 @@ pub(crate) fn run_plan_in<T: Clone + ComputeFor<B>, B: Backend>(
     mut out: Vec<T>,
     arena: &mut [T],
 ) -> Result<TensorData<T>, OpError> {
-    if plan.arena_len > arena.len() {
-        return Err(OpError::ArenaTooSmall(plan.arena_len, arena.len()));
+    if plan.metrics.arena_len > arena.len() {
+        return Err(OpError::ArenaTooSmall(plan.metrics.arena_len, arena.len()));
     }
 
     let align = arena.as_mut_ptr().align_offset(ALIGNMENT_BYTES);
     let arena = if align == 0 {
         arena.as_mut_ptr()
     } else {
-        if plan.arena_len + align <= arena.len() {
+        if plan.metrics.arena_len + align <= arena.len() {
             arena.as_mut_ptr().wrapping_add(align)
         } else {
             arena.as_mut_ptr()
         }
     };
 
-    out.resize(plan.root_len, T::MIN);
+    out.resize(plan.metrics.root_len, T::MIN);
     let storage: Storage<T> = Storage::from_vec(out);
 
     Ok(unsafe { run_plan_with_storage(plan, externals, storage, arena) })
@@ -273,9 +273,10 @@ pub(crate) fn run_plan<T: Clone + ComputeFor<B>, B: Backend>(
     externals: Vec<(InstrId, TensorData<T>)>,
     mut out: Vec<T>,
 ) -> TensorData<T> {
-    out.resize(plan.root_len, T::MIN);
+    out.resize(plan.metrics.root_len, T::MIN);
     let storage: Storage<T> = Storage::from_vec(out);
-    let mut allocated_arena: AlignedBuf<T> = AlignedBuf::new(plan.arena_len, ALIGNMENT_BYTES);
+    let mut allocated_arena: AlignedBuf<T> =
+        AlignedBuf::new(plan.metrics.arena_len, ALIGNMENT_BYTES);
 
     unsafe { run_plan_with_storage(plan, externals, storage, allocated_arena.as_ptr()) }
 }

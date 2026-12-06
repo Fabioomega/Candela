@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::tensor::backend::{Backend, ComputeFor, DefaultBackend};
 use crate::tensor::executor::{run_plan, run_plan_in};
 use crate::tensor::graph::{NodeKind, TensorGraphBaked, TensorGraphNode, TensorGraphSlot};
-use crate::tensor::planner::{ExecutorPlan, InstrId, plan};
+use crate::tensor::planner::{ALIGNMENT_BYTES, ExecutorPlan, InstrId, plan};
 use crate::tensor::storage::TensorData;
 use crate::tensor::traits::{Composable, Numeric, Operand};
 use crate::{Dimension, Layout, OpError, Tensor, TensorPromise};
@@ -696,8 +696,9 @@ impl<T, B: Backend> Dimension for Skeleton<T, B> {
 //////////////////////////////////////////////////////////////////////////////////
 /// A snapshot of the allocations a [`Skeleton`] will perform when run.
 ///
-/// Returned by [`Skeleton::memory_report`]; every field is in bytes and reflects
-/// the plan's cache state at the moment the report was taken.
+/// Returned by [`Skeleton::memory_report`]; it reflects the plan's cache state at
+/// the moment the report was taken. Fields ending in `_bytes` are in bytes, the
+/// rest count elements.
 ///
 /// # Note
 ///
@@ -719,36 +720,48 @@ impl<T, B: Backend> Dimension for Skeleton<T, B> {
 /// let skeleton = (&slot * 2.0 + 1.0).into_skeleton(&[slot])?;
 ///
 /// let report = skeleton.memory_report();
-/// // Every field is in bytes; a [4] f64 output is 4 * 8 = 32 bytes.
-/// assert_eq!(report.output_memory_usage, 32);
-/// assert!(report.peak_memory_usage >= report.output_memory_usage);
+/// // A [4] f64 output is 4 elements, 4 * 8 = 32 bytes.
+/// assert_eq!(report.output, 4);
+/// assert_eq!(report.output_bytes, 32);
+/// // `+ 1.0` runs in place on the output, so no intermediate needs the arena.
+/// assert_eq!(report.arena_bytes, 0);
 /// # Ok::<(), candela::OpError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemoryMetrics {
-    /// the size of the arena for intermediaries
-    arena_bytes: usize,
-    /// same as [`arena_bytes`] but with alignment requirements
-    arena_aligned_bytes: usize,
-    // the size of the output
-    output_bytes: usize,
-    // same as [`output_bytes`] but with alignment requirements
-    output_aligned_bytes: usize,
-    // the size of all edges and filled caches
-    captured_bytes: usize,
+    /// Size of the scratch arena for intermediates, in elements.
+    pub arena: usize,
+    /// Same as [`Self::arena`], plus the slack a caller-supplied arena needs so
+    /// it can be shifted onto the required alignment.
+    pub arena_aligned: usize,
+    /// Size of the scratch arena for intermediates, in bytes.
+    pub arena_bytes: usize,
+    /// Same as [`Self::arena_bytes`], plus the slack a caller-supplied arena
+    /// needs so it can be shifted onto the required alignment.
+    pub arena_aligned_bytes: usize,
+    /// Size of the output buffer, in elements.
+    pub output: usize,
+    /// Size of the output buffer, in bytes.
+    pub output_bytes: usize,
+    /// Memory held by captured edges and filled caches, in bytes.
+    pub captured_bytes: usize,
+}
+
+impl MemoryMetrics {
+    pub(crate) fn new<T>(plan: &ExecutorPlan<T>) -> Self {
+        Self {
+            arena: plan.metrics.arena_len,
+            arena_aligned: plan.metrics.arena_len + ALIGNMENT_BYTES / size_of::<T>(),
+            arena_bytes: plan.metrics.arena_len * size_of::<T>(),
+            arena_aligned_bytes: plan.metrics.arena_len * size_of::<T>() + ALIGNMENT_BYTES,
+            output: plan.metrics.root_len,
+            output_bytes: plan.metrics.root_len * size_of::<T>(),
+            captured_bytes: plan.metrics.captured_len * size_of::<T>(),
+        }
+    }
 }
 
 impl<T, B: Backend> Skeleton<T, B> {
-    fn memory_report_plan(&self) -> MemoryMetrics {
-        MemoryMetrics {
-            arena_bytes: 0,
-            arena_aligned_bytes: 0,
-            output_bytes: 0,
-            output_aligned_bytes: 0,
-            captured_bytes: 0,
-        }
-    }
-
     /// Reports memory allocations
     ///
     /// Reports the memory that will be allocated during the execution of the [`Skeleton`].
@@ -767,11 +780,11 @@ impl<T, B: Backend> Skeleton<T, B> {
     /// let skeleton = (&slot * 2.0).into_skeleton(&[slot])?;
     ///
     /// let report = skeleton.memory_report();
-    /// assert!(report.total_number_of_allocations >= 1);
-    /// assert_eq!(report.output_memory_usage, 64); // [8] f64 = 64 bytes
+    /// assert_eq!(report.output_bytes, 64); // [8] f64 = 64 bytes
+    /// assert_eq!(report.arena_bytes, 0); // a single op writes straight to the output
     /// # Ok::<(), candela::OpError>(())
     /// ```
     pub fn memory_report(&self) -> MemoryMetrics {
-        self.memory_report_plan()
+        MemoryMetrics::new(&self.plan)
     }
 }

@@ -374,7 +374,7 @@ impl<T, B> PlannedPromise<T, B> {
     }
 
     pub fn memory_report(&self) -> MemoryMetrics {
-        MemoryMetrics::default()
+        MemoryMetrics::new(&self.plan)
     }
 }
 

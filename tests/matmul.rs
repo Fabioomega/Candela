@@ -374,7 +374,6 @@ fn matmul_noncontiguous_lhs_matches_materialized<T: FloatLikeTensorElement>(#[ca
 }
 
 #[test]
-#[ignore]
 fn matmul_broadcast_allocations() {
     let a: SkeletonSlot<f64, CpuPure> =
         SkeletonSlot::new(Layout::new((1, 3)).broadcast((2, 3)).unwrap());
@@ -382,15 +381,17 @@ fn matmul_broadcast_allocations() {
     let skeleton = a.matmul(&b).unwrap().into_skeleton(&[a, b]).unwrap();
 
     // A backend taking arbitrary strides reaches the kernel with the stride-0
-    // view intact: the [2,2] f64 output and nothing else. A BLAS-only backend
+    // view intact: the [2,2] f64 output and an empty arena. A BLAS-only backend
     // must first widen the [1,3] operand into a dense [2,3] buffer, and that
-    // copy is the only extra allocation permitted.
-    let expected = if CpuPure::SUPPORTS_NON_CONTIGUOUS_MATMUL {
-        vec![32]
+    // copy is the only thing permitted in the arena.
+    let expected_arena_bytes = if CpuPure::SUPPORTS_NON_CONTIGUOUS_MATMUL {
+        0
     } else {
-        vec![48, 32]
+        2 * 3 * 8
     };
-    // assert_eq!(skeleton.memory_report().allocated_buffers_size, expected);
+    let report = skeleton.memory_report();
+    assert_eq!(report.arena_bytes, expected_arena_bytes);
+    assert_eq!(report.output_bytes, 2 * 2 * 8);
 }
 
 // ── batch-dimension broadcasting ────────────────────────
