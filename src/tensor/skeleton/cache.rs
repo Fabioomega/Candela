@@ -323,12 +323,12 @@ impl<Key: Clone + Hash + Eq, P: EvictionPolicy, T, B: Backend> std::fmt::Debug
         match self.0.try_lock() {
             Ok(inner) => {
                 db_struct.field("cached", &inner.cache.map.len());
-                db_struct.field("arena_size", &inner.cache.arena.len());
+                db_struct.field("arena_len", &inner.cache.arena.len());
             }
             Err(std::sync::TryLockError::Poisoned(poisoned)) => {
                 let inner = poisoned.get_ref();
                 db_struct.field("cached", &inner.cache.map.len());
-                db_struct.field("arena_size", &inner.cache.arena.len());
+                db_struct.field("arena_len", &inner.cache.arena.len());
                 db_struct.field("state", &format_args!("<poisoned>"));
             }
             Err(std::sync::TryLockError::WouldBlock) => {

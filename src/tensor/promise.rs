@@ -6,17 +6,22 @@
 //! the result around so subsequent uses don't need to recompute.
 
 #![allow(private_bounds)]
+use std::marker::PhantomData;
 use std::sync::Arc;
 
+use crate::skeleton::MemoryMetrics;
 use crate::tensor::backend::{Backend, ComputeFor, DefaultBackend};
 use crate::tensor::definitions::NumberLike;
 use crate::tensor::errors::OpError;
+use crate::tensor::executor::{run_plan, run_plan_in};
 use crate::tensor::graph::{NodeKind, TensorGraphCacheNode, TensorGraphNode};
 use crate::tensor::mem_formats::layout::Layout;
 use crate::tensor::ops::def_op::{OpKind, Transform};
+use crate::tensor::planner::{ExecutorPlan, plan};
 use crate::tensor::skeleton::{Clean, SkeletonSlot, Tainting};
+use crate::tensor::storage::TensorData;
 use crate::tensor::tensor_interface::Tensor;
-use crate::tensor::traits::{Composable, Dimension, Numeric, Operand, Promising};
+use crate::tensor::traits::{Composable, Dimension, Numeric, Operand};
 
 /// A lazy computation that runs when you call [`.materialize()`].
 ///
@@ -117,7 +122,7 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> TensorPromise<T, B> {
     /// assert_eq!(result.data(), &vec![3.0; 3]);
     /// ```
     pub fn materialize(self) -> Tensor<T, B> {
-        Tensor::from_data(self.graph.compute())
+        self.plan().materialize()
     }
 
     /// Execute the computation graph and return the result as a [`Tensor`].
@@ -137,7 +142,7 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> TensorPromise<T, B> {
     /// assert_eq!(result1.data(), result2.data());
     /// ```
     pub fn clone_and_materialize(&self) -> Tensor<T, B> {
-        Tensor::from_data(self.graph.compute())
+        self.plan().materialize()
     }
 
     /// Creates a [`SkeletonSlot`] shaped like this promise's output.
@@ -148,6 +153,11 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> TensorPromise<T, B> {
     /// [`Skeleton`]: crate::skeleton::Skeleton
     pub fn to_slot(&self) -> SkeletonSlot<T, B> {
         SkeletonSlot::new(self.layout().clone())
+    }
+
+    pub fn plan(&self) -> PlannedPromise<T, B> {
+        let plan = plan(&self.graph);
+        PlannedPromise::from_plan(plan)
     }
 }
 
@@ -216,7 +226,7 @@ impl<T: std::fmt::Debug, B: Backend> std::fmt::Debug for CachedTensorPromise<T, 
     }
 }
 
-impl<T: Numeric, B: Backend> CachedTensorPromise<T, B> {
+impl<T, B: Backend> CachedTensorPromise<T, B> {
     pub(crate) fn with_layout(inputs: Box<[NodeKind<T, B>]>, layout: Layout) -> Self {
         let node = TensorGraphCacheNode::with_layout(inputs, layout);
 
@@ -279,12 +289,20 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> CachedTensorPromise<T, B> {
     ///
     /// See [`TensorPromise::materialize`] for details.
     pub fn materialize(self) -> Tensor<T> {
-        Tensor::from_data(self.graph.compute())
+        self.clone_and_materialize()
     }
 
     /// Same as [`.materialize()`](Self::materialize) but does not consume self.
     pub fn clone_and_materialize(&self) -> Tensor<T> {
-        Tensor::from_data(self.graph.compute())
+        // TODO: Once the cuda async is implemented, it would be ideal to change this to an async
+        // OnceCell from tokio or some other library
+        let tensor = self
+            .graph
+            .cache
+            .get_or_init(|| self.plan().materialize_data())
+            .clone();
+
+        Tensor::from_data(tensor)
     }
 
     /// Creates a [`SkeletonSlot`] shaped like this promise's output.
@@ -295,6 +313,20 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> CachedTensorPromise<T, B> {
     /// [`Skeleton`]: crate::skeleton::Skeleton
     pub fn to_slot(&self) -> SkeletonSlot<T, B> {
         SkeletonSlot::new(self.layout().clone())
+    }
+
+    pub fn to_promise(&self) -> TensorPromise<T, B> {
+        TensorPromise::with_layout(
+            crate::tensor::ops::def_op::OpKind::References(
+                crate::tensor::ops::def_op::References::NoOp,
+            ),
+            Box::new([NodeKind::Cache(self.graph.clone())]),
+            self.graph.layout().clone(),
+        )
+    }
+
+    pub fn plan(&self) -> PlannedPromise<T, B> {
+        self.to_promise().plan()
     }
 }
 
@@ -322,5 +354,55 @@ impl<T, B: Backend> Clone for CachedTensorPromise<T, B> {
         Self {
             graph: self.graph.clone(),
         }
+    }
+}
+
+//////////////////////////////////////////////////////////////////////////////////
+
+#[derive(Clone)]
+pub struct PlannedPromise<T, B> {
+    plan: ExecutorPlan<T>,
+    marker: PhantomData<B>,
+}
+
+impl<T, B> PlannedPromise<T, B> {
+    fn from_plan(plan: ExecutorPlan<T>) -> Self {
+        Self {
+            plan,
+            marker: PhantomData {},
+        }
+    }
+
+    pub fn memory_report(&self) -> MemoryMetrics {
+        MemoryMetrics::default()
+    }
+}
+
+impl<B: Backend, T: Clone + ComputeFor<B>> PlannedPromise<T, B> {
+    #[inline]
+    pub(crate) fn materialize_data(self) -> TensorData<T> {
+        run_plan(&self.plan, Vec::new(), Vec::new())
+    }
+
+    #[inline]
+    pub fn materialize(self) -> Tensor<T, B> {
+        Tensor::from_data(run_plan(&self.plan, Vec::new(), Vec::new()))
+    }
+
+    #[inline]
+    pub fn materialize_with(self, arena: &mut [T]) -> Result<Tensor<T, B>, OpError> {
+        run_plan_in(&self.plan, Vec::new(), Vec::new(), arena).map(Tensor::from_data)
+    }
+
+    pub fn materialize_into(self, output: Vec<T>) -> Tensor<T, B> {
+        Tensor::from_data(run_plan(&self.plan, Vec::new(), output))
+    }
+
+    pub fn materialize_into_with(
+        self,
+        output: Vec<T>,
+        arena: &mut [T],
+    ) -> Result<Tensor<T, B>, OpError> {
+        run_plan_in(&self.plan, Vec::new(), output, arena).map(Tensor::from_data)
     }
 }

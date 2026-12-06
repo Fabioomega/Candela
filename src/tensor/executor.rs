@@ -1,12 +1,14 @@
 use fx_hash::FxHashMap;
 
-use crate::Layout;
+use crate::tensor::allocate::AlignedBuf;
 use crate::tensor::backend::{Backend, ComputeFor};
 use crate::tensor::ops::def_op::OpKind;
 use crate::tensor::planner::{
-    BakedOutputKind, CacheOutputKind, ExecInstr, ExecKind, InstrId, NULL_ID, OutputKind,
+    ALIGNMENT_BYTES, BakedOutputKind, CacheOutputKind, ExecKind, ExecutorPlan, InstrId, NULL_ID,
+    OutputKind,
 };
 use crate::tensor::storage::{Storage, TensorData};
+use crate::{Layout, OpError};
 
 #[inline]
 fn fill_inputs_scratch<T: Clone>(
@@ -45,22 +47,21 @@ fn compute_into_vec<T: Clone + ComputeFor<B>, B: Backend>(
 }
 
 unsafe fn run_plan_with_storage<T: Clone + ComputeFor<B>, B: Backend>(
-    plan: &[ExecInstr<T>],
-    external_inputs: Vec<(InstrId, TensorData<T>)>,
-    root_id: InstrId,
-    root_storage: Storage<T>,
+    plan: &ExecutorPlan<T>,
+    externals: Vec<(InstrId, TensorData<T>)>,
+    out_storage: Storage<T>,
     arena_ptr: *mut T,
 ) -> TensorData<T> {
     let mut computation_cache: FxHashMap<InstrId, TensorData<T>> = FxHashMap::default();
     let mut inputs_scratch: Vec<TensorData<T>> = Vec::with_capacity(3);
 
-    for (id, input) in external_inputs.into_iter() {
+    for (id, input) in externals.into_iter() {
         computation_cache.insert(id, input);
     }
 
-    computation_cache.insert(NULL_ID, TensorData::new(root_storage, Layout::empty()));
+    computation_cache.insert(NULL_ID, TensorData::new(out_storage, Layout::empty()));
 
-    for instr in plan.iter() {
+    for instr in plan.instr.iter() {
         match &instr.kind {
             ExecKind::Reference => {
                 let input = &computation_cache[&instr.inputs[0]];
@@ -175,15 +176,8 @@ unsafe fn run_plan_with_storage<T: Clone + ComputeFor<B>, B: Backend>(
                     BakedOutputKind::Empty => Storage::empty(),
                 };
 
-                let tensor = unsafe {
-                    run_plan_with_storage(
-                        &plan.instr,
-                        external_inputs,
-                        plan.root_id,
-                        storage,
-                        scratch_arena,
-                    )
-                };
+                let tensor =
+                    unsafe { run_plan_with_storage(plan, external_inputs, storage, scratch_arena) };
 
                 computation_cache.insert(instr.id, tensor);
             }
@@ -231,11 +225,11 @@ unsafe fn run_plan_with_storage<T: Clone + ComputeFor<B>, B: Backend>(
 
     // TODO: The plan always ends with the root computed and inserted into the cache, so
     // this is always Some. Can use unwrap_unchecked once the executor contract is verified.
-    let root = computation_cache.remove(&root_id).unwrap();
+    let root = computation_cache.remove(&plan.root_id).unwrap();
 
     #[cfg(feature = "tracing")]
     tracing::debug!(
-        ?root_id,
+        ?plan.root_id,
         shape = ?root.layout().shape(),
         stride = ?root.layout().stride(),
         offset = root.layout().offset(),
@@ -246,16 +240,42 @@ unsafe fn run_plan_with_storage<T: Clone + ComputeFor<B>, B: Backend>(
 }
 
 #[inline]
-pub(crate) fn run_plan<T: Clone + ComputeFor<B>, B: Backend>(
-    plan: &[ExecInstr<T>],
-    external_inputs: Vec<(InstrId, TensorData<T>)>,
-    root_id: InstrId,
-    root_len: usize,
-    mut root_buffer: Vec<T>,
-    arena_ptr: *mut T,
-) -> TensorData<T> {
-    root_buffer.resize(root_len, T::MIN);
-    let storage = Storage::from_vec(root_buffer);
+pub(crate) fn run_plan_in<T: Clone + ComputeFor<B>, B: Backend>(
+    plan: &ExecutorPlan<T>,
+    externals: Vec<(InstrId, TensorData<T>)>,
+    mut out: Vec<T>,
+    arena: &mut [T],
+) -> Result<TensorData<T>, OpError> {
+    if plan.arena_len > arena.len() {
+        return Err(OpError::ArenaTooSmall(plan.arena_len, arena.len()));
+    }
 
-    unsafe { run_plan_with_storage(plan, external_inputs, root_id, storage, arena_ptr) }
+    let align = arena.as_mut_ptr().align_offset(ALIGNMENT_BYTES);
+    let arena = if align == 0 {
+        arena.as_mut_ptr()
+    } else {
+        if plan.arena_len + align <= arena.len() {
+            arena.as_mut_ptr().wrapping_add(align)
+        } else {
+            arena.as_mut_ptr()
+        }
+    };
+
+    out.resize(plan.root_len, T::MIN);
+    let storage: Storage<T> = Storage::from_vec(out);
+
+    Ok(unsafe { run_plan_with_storage(plan, externals, storage, arena) })
+}
+
+#[inline]
+pub(crate) fn run_plan<T: Clone + ComputeFor<B>, B: Backend>(
+    plan: &ExecutorPlan<T>,
+    externals: Vec<(InstrId, TensorData<T>)>,
+    mut out: Vec<T>,
+) -> TensorData<T> {
+    out.resize(plan.root_len, T::MIN);
+    let storage: Storage<T> = Storage::from_vec(out);
+    let mut allocated_arena: AlignedBuf<T> = AlignedBuf::new(plan.arena_len, ALIGNMENT_BYTES);
+
+    unsafe { run_plan_with_storage(plan, externals, storage, allocated_arena.as_ptr()) }
 }

@@ -479,6 +479,11 @@ impl<T: Clone, B: Backend> Tensor<T, B> {
             graph: Arc::new(TensorGraphEdge::from_tensor_data(data.clone())),
         }
     }
+
+    #[inline]
+    pub fn try_into_buffer(self) -> Option<Vec<T>> {
+        Arc::into_inner(self.graph).and_then(|e| e.data.storage.try_into_buffer())
+    }
 }
 
 #[cfg(feature = "rand")]

@@ -51,6 +51,8 @@ pub enum OpError {
     IncorrectSlotAmount(usize, usize),
     // The layout of the idx is not the same declared slot layout
     NotSameLayoutAtSlot(usize),
+    // The provided arena is too small
+    ArenaTooSmall(usize, usize),
 }
 
 impl std::fmt::Display for OpError {
@@ -136,6 +138,13 @@ impl std::fmt::Display for OpError {
                     f,
                     "slot at idx {} did not have a compatible layout",
                     slot_idx
+                )
+            }
+            OpError::ArenaTooSmall(expected, got) => {
+                write!(
+                    f,
+                    "the arena is too small expected {} elements but got {}",
+                    expected, got
                 )
             }
         }

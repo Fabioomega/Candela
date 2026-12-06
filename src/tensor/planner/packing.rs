@@ -70,7 +70,7 @@ fn fit_len(
 }
 
 pub struct PackedBuffersOrder {
-    pub arena_size: usize,
+    pub arena_len: usize,
     pub offsets: FxHashMap<BufferId, usize>,
 }
 
@@ -123,7 +123,7 @@ pub fn greedy_offset_pack_buffers(
     }
 
     PackedBuffersOrder {
-        arena_size: last_offset,
+        arena_len: last_offset,
         offsets: packed_order
             .into_iter()
             .map(|el| (el.buffer, el.offset))

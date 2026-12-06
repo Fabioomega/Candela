@@ -62,7 +62,7 @@ impl<T> AlignedBuf<T> {
     /// Pointer to the start of the allocation.
     /// Aligned and non-null with uninitialized memory.
     #[inline]
-    pub fn as_ptr(&self) -> *mut T {
+    pub fn as_ptr(&mut self) -> *mut T {
         self.ptr.as_ptr()
     }
 
@@ -126,14 +126,14 @@ mod tests {
 
     #[test]
     fn respects_alignment() {
-        let buf = AlignedBuf::<f32>::new(1024, 64);
+        let mut buf = AlignedBuf::<f32>::new(1024, 64);
         assert_eq!(buf.as_ptr() as usize % 64, 0);
         assert!(!buf.is_dangling());
     }
 
     #[test]
     fn zero_length_does_not_allocate() {
-        let buf = AlignedBuf::<f32>::new(0, 64);
+        let mut buf = AlignedBuf::<f32>::new(0, 64);
         assert!(buf.is_dangling());
         assert_eq!(buf.as_ptr() as usize % 64, 0);
         // dropping must not call dealloc

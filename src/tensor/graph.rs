@@ -16,18 +16,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::Dimension;
-use crate::tensor::allocate::AlignedBuf;
-use crate::tensor::backend::{Backend, ComputeFor};
-use crate::tensor::definitions::NumberLike;
+use crate::tensor::backend::Backend;
 use crate::tensor::errors::OpError;
-use crate::tensor::executor::run_plan;
 use crate::tensor::mem_formats::layout::Layout;
 use crate::tensor::ops::compute_layout;
 use crate::tensor::ops::def_op::OpKind;
 use crate::tensor::ops::fusion::try_fuse;
-use crate::tensor::planner::{ALIGNMENT_BYTES, ExecutorPlan, plan};
+use crate::tensor::planner::ExecutorPlan;
 use crate::tensor::storage::TensorData;
-use crate::tensor::traits::{Numeric, Promising};
+use crate::tensor::traits::Numeric;
 
 static NEXT_ID: AtomicUsize = const { AtomicUsize::new(0) };
 
@@ -56,21 +53,6 @@ impl<T, B: Backend> Clone for NodeKind<T, B> {
             NodeKind::Node(n) => NodeKind::Node(n.clone()),
             NodeKind::Slot(s) => NodeKind::Slot(s.clone()),
             NodeKind::Baked(c) => NodeKind::Baked(c.clone()),
-        }
-    }
-}
-
-impl<T: Numeric + ComputeFor<B>, B: Backend> Promising for NodeKind<T, B> {
-    type Output = T;
-
-    fn compute(&self) -> TensorData<T> {
-        match self {
-            NodeKind::Edge(e) => e.compute(),
-            NodeKind::Cache(c) => c.compute(),
-            NodeKind::Node(n) => n.compute(),
-            NodeKind::Slot(_) | NodeKind::Baked(_) => {
-                unreachable!("this should never call compute directly")
-            }
         }
     }
 }
@@ -134,15 +116,6 @@ impl<T, B: Backend> TensorGraphEdge<T, B> {
     #[inline]
     pub(crate) fn layout(&self) -> &Layout {
         self.data.layout()
-    }
-}
-
-impl<T: Clone, B: Backend> Promising for TensorGraphEdge<T, B> {
-    type Output = T;
-
-    #[inline]
-    fn compute(&self) -> TensorData<T> {
-        self.data.clone()
     }
 }
 
@@ -213,28 +186,6 @@ impl<T, B: Backend> TensorGraphNode<T, B> {
     }
 }
 
-impl<T: NumberLike + ComputeFor<B>, B: Backend> Promising for TensorGraphNode<T, B> {
-    type Output = T;
-
-    /// Execute the subgraph rooted at this node and return the result.
-    fn compute(&self) -> TensorData<T> {
-        let plan = plan(self);
-        debug_assert!(plan.externals.is_empty());
-
-        let allocated_arena: AlignedBuf<T> = AlignedBuf::new(plan.arena_size, ALIGNMENT_BYTES);
-        let root_buffer: Vec<T> = Vec::with_capacity(plan.root_len);
-
-        run_plan(
-            &plan.instr,
-            Vec::new(),
-            plan.root_id,
-            plan.root_len,
-            root_buffer,
-            allocated_arena.as_ptr(),
-        )
-    }
-}
-
 impl<T: Debug, B: Backend> Debug for TensorGraphNode<T, B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -267,7 +218,7 @@ pub struct TensorGraphCacheNode<T, B: Backend> {
 }
 
 #[allow(private_bounds)]
-impl<T: Numeric, B: Backend> TensorGraphCacheNode<T, B> {
+impl<T, B: Backend> TensorGraphCacheNode<T, B> {
     pub fn with_layout(inputs: Box<[NodeKind<T, B>]>, layout: Layout) -> Self {
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -291,16 +242,6 @@ impl<T, B: Backend> TensorGraphCacheNode<T, B> {
     #[inline]
     pub(crate) fn layout(&self) -> &Layout {
         &self.layout
-    }
-}
-
-impl<T: NumberLike + ComputeFor<B>, B: Backend> Promising for TensorGraphCacheNode<T, B> {
-    type Output = T;
-
-    fn compute(&self) -> TensorData<T> {
-        // TODO: Once the cuda async is implemented, it would be ideal to change this to an async
-        // OnceCell from tokio or some other library
-        self.cache.get_or_init(|| self.inputs[0].compute()).clone()
     }
 }
 

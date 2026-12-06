@@ -69,6 +69,14 @@ impl<T> Storage<T> {
     }
 
     #[inline]
+    pub(crate) fn try_into_buffer(self) -> Option<Vec<T>> {
+        match self.storage {
+            StorageKind::Arena { .. } => None,
+            StorageKind::Global(v) => Arc::into_inner(v),
+        }
+    }
+
+    #[inline]
     pub fn data(&self) -> &[T] {
         match &self.storage {
             StorageKind::Global(buffer) => buffer,

@@ -102,11 +102,11 @@ fn check_invariants(buffers: &Buffers, alignment: usize) -> PackedBuffersOrder {
         let len = buffers[id].len;
 
         assert!(
-            offset + len <= packed.arena_size,
+            offset + len <= packed.arena_len,
             "buffer {} runs to {} past the arena end {}",
             id.0,
             offset + len,
-            packed.arena_size,
+            packed.arena_len,
         );
 
         assert_eq!(
@@ -124,7 +124,7 @@ fn check_invariants(buffers: &Buffers, alignment: usize) -> PackedBuffersOrder {
         .map(|&(id, offset)| offset + buffers[id].len)
         .max()
         .unwrap_or(0);
-    assert_eq!(packed.arena_size, high_water);
+    assert_eq!(packed.arena_len, high_water);
 
     packed
 }
@@ -179,7 +179,7 @@ fn alignment_of_is_a_power_of_two_block_of_bytes() {
 #[test]
 fn empty_input_needs_no_arena() {
     let packed = check_invariants(&build(vec![]), 32);
-    assert_eq!(packed.arena_size, 0);
+    assert_eq!(packed.arena_len, 0);
     assert!(packed.offsets.is_empty());
 }
 
@@ -187,7 +187,7 @@ fn empty_input_needs_no_arena() {
 fn a_single_buffer_sits_at_the_base() {
     let packed = check_invariants(&build(vec![local(10, 0, 5)]), 1);
     assert_eq!(at(&packed, 0), 0);
-    assert_eq!(packed.arena_size, 10);
+    assert_eq!(packed.arena_len, 10);
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn non_local_buffers_are_left_out_of_the_arena() {
     );
 
     assert!(packed.offsets.is_empty());
-    assert_eq!(packed.arena_size, 0);
+    assert_eq!(packed.arena_len, 0);
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn non_local_buffers_do_not_reserve_space_around_local_ones() {
 
     assert_eq!(at(&packed, 0), 0);
     assert_eq!(at(&packed, 2), 0);
-    assert_eq!(packed.arena_size, 8);
+    assert_eq!(packed.arena_len, 8);
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn zero_length_buffers_take_no_space() {
 
     assert!(!packed.offsets.contains_key(&BufferId(0)));
     assert!(!packed.offsets.contains_key(&BufferId(1)));
-    assert_eq!(packed.arena_size, 8);
+    assert_eq!(packed.arena_len, 8);
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn disjoint_lifetimes_all_share_the_base() {
     for id in 0..3 {
         assert_eq!(at(&packed, id), 0, "buffer {id} did not reuse the base");
     }
-    assert_eq!(packed.arena_size, 8);
+    assert_eq!(packed.arena_len, 8);
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn simultaneous_buffers_stack() {
     assert_eq!(at(&packed, 0), 0);
     assert_eq!(at(&packed, 1), 8);
     assert_eq!(at(&packed, 2), 12);
-    assert_eq!(packed.arena_size, 14);
+    assert_eq!(packed.arena_len, 14);
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn touching_lifetimes_do_not_share() {
         at(&packed, 1),
         "a buffer dying at step 5 shared memory with one born at step 5",
     );
-    assert_eq!(packed.arena_size, 16);
+    assert_eq!(packed.arena_len, 16);
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn dead_regions_are_reused_by_later_buffers() {
 
     assert_eq!(at(&packed, 0), at(&packed, 2));
     assert_eq!(at(&packed, 1), at(&packed, 3));
-    assert_eq!(packed.arena_size, 1025);
+    assert_eq!(packed.arena_len, 1025);
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn stacked_buffers_are_padded_up_to_the_alignment() {
     offsets.sort_unstable();
 
     assert_eq!(offsets, [0, 32]);
-    assert_eq!(packed.arena_size, 40);
+    assert_eq!(packed.arena_len, 40);
 }
 
 #[test]
@@ -434,9 +434,9 @@ proptest! {
             .sum();
 
         prop_assert!(
-            packed.arena_size <= unpacked,
+            packed.arena_len <= unpacked,
             "packed to {} but {} would fit every buffer separately",
-            packed.arena_size,
+            packed.arena_len,
             unpacked,
         );
     }
@@ -454,6 +454,6 @@ proptest! {
 
         let packed = check_invariants(&build(specs), 1usize << shift);
 
-        prop_assert_eq!(packed.arena_size, *lens.iter().max().unwrap());
+        prop_assert_eq!(packed.arena_len, *lens.iter().max().unwrap());
     }
 }

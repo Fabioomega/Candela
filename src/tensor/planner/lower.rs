@@ -181,11 +181,12 @@ fn lower<T: Clone, B: Backend>(root: &TensorGraphNode<T, B>) -> Plan<T> {
     plan
 }
 
+#[derive(Clone)]
 pub struct ExecutorPlan<T> {
     pub root_id: InstrId,
     pub root_kind: RootOut,
     pub root_len: usize,
-    pub arena_size: usize,
+    pub arena_len: usize,
     pub instr: Vec<ExecInstr<T>>,
     pub externals: Vec<(usize, InstrId)>,
 }
@@ -206,7 +207,7 @@ pub fn plan<T: Clone, B: Backend>(root: &TensorGraphNode<T, B>) -> ExecutorPlan<
         root_id: exec.root_id,
         root_kind,
         root_len,
-        arena_size: packed_buffers.arena_size,
+        arena_len: packed_buffers.arena_len,
         instr: exec.instr,
         externals: exec.externals,
     }

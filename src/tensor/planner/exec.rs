@@ -11,12 +11,14 @@ use crate::tensor::planner::packing::PackedBuffersOrder;
 use crate::tensor::storage::{Storage, TensorData};
 use crate::{Dimension, Layout};
 
+#[derive(Clone, Copy)]
 pub enum OutputKind {
     Local { offset: usize, len: usize },
     Global(usize),
     Outside,
 }
 
+#[derive(Clone, Copy)]
 pub enum BakedOutputKind {
     Local { offset: usize, len: usize },
     Global(usize),
@@ -24,11 +26,13 @@ pub enum BakedOutputKind {
     Empty,
 }
 
+#[derive(Clone, Copy)]
 pub enum CacheOutputKind {
     Allocate,
     Inherit,
 }
 
+#[derive(Clone)]
 pub enum ExecKind<T> {
     Op(OpKind<T>, OutputKind),
     Baked {
@@ -46,6 +50,7 @@ pub enum ExecKind<T> {
     Reference,
 }
 
+#[derive(Clone)]
 pub struct ExecInstr<T> {
     pub id: InstrId,
     pub inputs: Box<[InstrId]>,

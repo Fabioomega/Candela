@@ -1,7 +1,6 @@
 use crate::tensor::backend::Backend;
 use crate::tensor::graph::NodeKind;
 use crate::tensor::mem_formats::layout::Layout;
-use crate::tensor::storage::TensorData;
 
 /// Shape, stride, and layout queries shared by every tensor-like value.
 ///
@@ -57,12 +56,6 @@ pub trait Dimension {
     fn is_transposed(&self) -> bool {
         self.layout().is_transposed()
     }
-}
-
-pub trait Promising {
-    type Output;
-
-    fn compute(&self) -> TensorData<Self::Output>;
 }
 
 /// Represents any graph type that can take part in an op: it produces a graph node and

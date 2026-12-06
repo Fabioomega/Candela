@@ -2,13 +2,12 @@ use std::iter::zip;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::tensor::allocate::AlignedBuf;
 use crate::tensor::backend::{Backend, ComputeFor, DefaultBackend};
-use crate::tensor::executor::run_plan;
+use crate::tensor::executor::{run_plan, run_plan_in};
 use crate::tensor::graph::{NodeKind, TensorGraphBaked, TensorGraphNode, TensorGraphSlot};
-use crate::tensor::planner::{ALIGNMENT_BYTES, ExecInstr, ExecutorPlan, InstrId, plan};
+use crate::tensor::planner::{ExecutorPlan, InstrId, plan};
 use crate::tensor::storage::TensorData;
-use crate::tensor::traits::{Composable, Numeric, Operand, Promising};
+use crate::tensor::traits::{Composable, Numeric, Operand};
 use crate::{Dimension, Layout, OpError, Tensor, TensorPromise};
 
 /// The input slots of a [`Skeleton`].
@@ -530,6 +529,62 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
         })
     }
 
+    #[inline]
+    fn run_validate_arguments(&self, inputs: &[&Tensor<T, B>]) -> Result<(), OpError> {
+        if inputs.len() != self.declared_layouts.len() {
+            return Err(OpError::IncorrectSlotAmount(
+                self.declared_layouts.len(),
+                inputs.len(),
+            ));
+        }
+
+        for ((i, t), layout) in zip(inputs.iter().enumerate(), self.declared_layouts.iter()) {
+            if t.layout() != layout {
+                return Err(OpError::NotSameLayoutAtSlot(i));
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn run_into_with(
+        &self,
+        inputs: &[&Tensor<T, B>],
+        out: Vec<T>,
+        arena: &mut [T],
+    ) -> Result<Tensor<T, B>, OpError> {
+        self.run_validate_arguments(inputs)?;
+
+        let external: Vec<(InstrId, TensorData<T>)> =
+            zip(inputs.iter(), self.plan.externals.iter())
+                .map(|(t, (_, id))| (*id, t.graph.data.clone()))
+                .collect();
+
+        let output = run_plan_in(&self.plan, external, out, arena);
+
+        output.map(Tensor::from_data)
+    }
+
+    pub fn run_into(&self, inputs: &[&Tensor<T, B>], out: Vec<T>) -> Result<Tensor<T, B>, OpError> {
+        self.run_validate_arguments(inputs)?;
+
+        let external: Vec<(InstrId, TensorData<T>)> =
+            zip(inputs.iter(), self.plan.externals.iter())
+                .map(|(t, (_, id))| (*id, t.graph.data.clone()))
+                .collect();
+
+        Ok(Tensor::from_data(run_plan(&self.plan, external, out)))
+    }
+
+    #[inline]
+    pub fn run_with(
+        &self,
+        inputs: &[&Tensor<T, B>],
+        arena: &mut [T],
+    ) -> Result<Tensor<T, B>, OpError> {
+        self.run_into_with(inputs, Vec::new(), arena)
+    }
+
     /// Executes the compiled plan against `inputs` and returns the result.
     ///
     /// Runs the stored plan on the provided inputs without re-planning. The
@@ -560,37 +615,9 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
     /// assert_eq!(b.data(), &[11.0; 4]);
     /// # Ok::<(), candela::OpError>(())
     /// ```
+    #[inline]
     pub fn run(&self, inputs: &[&Tensor<T, B>]) -> Result<Tensor<T, B>, OpError> {
-        if inputs.len() != self.declared_layouts.len() {
-            return Err(OpError::IncorrectSlotAmount(
-                self.declared_layouts.len(),
-                inputs.len(),
-            ));
-        }
-
-        for ((i, t), layout) in zip(inputs.iter().enumerate(), self.declared_layouts.iter()) {
-            if t.layout() != layout {
-                return Err(OpError::NotSameLayoutAtSlot(i));
-            }
-        }
-
-        let external: Vec<(InstrId, TensorData<T>)> =
-            zip(inputs.iter(), self.plan.externals.iter())
-                .map(|(t, (_, id))| (*id, t.graph.compute()))
-                .collect();
-
-        let allocated_arena: AlignedBuf<T> = AlignedBuf::new(self.plan.arena_size, ALIGNMENT_BYTES);
-
-        let output = run_plan(
-            &self.plan.instr,
-            external,
-            self.plan.root_id,
-            self.plan.root_len,
-            Vec::new(),
-            allocated_arena.as_ptr(),
-        );
-
-        Ok(Tensor::from_data(output))
+        self.run_into(inputs, Vec::new())
     }
 
     /// Embeds the compiled plan as a node in a larger graph.
@@ -697,7 +724,7 @@ impl<T, B: Backend> Dimension for Skeleton<T, B> {
 /// assert!(report.peak_memory_usage >= report.output_memory_usage);
 /// # Ok::<(), candela::OpError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemoryMetrics {
     /// the size of the arena for intermediaries
     arena_bytes: usize,

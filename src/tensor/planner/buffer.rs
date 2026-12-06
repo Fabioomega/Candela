@@ -397,7 +397,7 @@ pub fn assign_buffer<T: Clone>(plan: &Plan<T>, instr_lifetimes: &InstrLifetime) 
             }
             InstrKind::Baked(exec_plan) => {
                 let root_len = exec_plan.root_len;
-                let arena_size = exec_plan.arena_size;
+                let arena_len = exec_plan.arena_len;
 
                 match exec_plan.root_kind {
                     RootOut::Outside => {
@@ -444,7 +444,7 @@ pub fn assign_buffer<T: Clone>(plan: &Plan<T>, instr_lifetimes: &InstrLifetime) 
                 }
 
                 let scratch_buffer = new_buffer(
-                    arena_size,
+                    arena_len,
                     BufferProvenance::Local,
                     Lifetime::once(InstrPos(i)),
                     &mut bufid2buffer,
