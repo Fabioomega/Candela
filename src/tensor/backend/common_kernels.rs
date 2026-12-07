@@ -1,7 +1,7 @@
 use std::iter::zip;
 
 use crate::tensor::ops::def_op::OpKindScalar;
-use crate::tensor::storage::TensorData;
+use crate::tensor::storage::TensorIn;
 use crate::tensor::traits::Numeric;
 use crate::tensor::walker::{DimWalker, fold_chunk, map_chunk, map_chunk_inplace};
 use crate::tensor::walker::{map2, map2_inplace};
@@ -118,7 +118,7 @@ pub fn compute_scalar_inplace<const TILE: usize, T, E, R>(
 
 #[inline]
 pub fn compute_elementwise<T: Numeric, F: Fn(T, T) -> T>(
-    inputs: &[TensorData<T>],
+    inputs: &[TensorIn<'_, T>],
     output_buffer: &mut [T],
     op: F,
 ) {
@@ -138,7 +138,7 @@ pub fn compute_elementwise<T: Numeric, F: Fn(T, T) -> T>(
 #[inline]
 fn compute_elementwise_inplace_internal<T: Numeric, F: Fn(T, T) -> T>(
     output: &mut [T],
-    other: &TensorData<T>,
+    other: &TensorIn<'_, T>,
     op: F,
 ) {
     map2_inplace(output, other.data(), other.layout(), op);
@@ -146,7 +146,7 @@ fn compute_elementwise_inplace_internal<T: Numeric, F: Fn(T, T) -> T>(
 
 #[inline]
 pub fn compute_elementwise_inplace<T: Numeric, F: Fn(T, T) -> T>(
-    inputs: &[TensorData<T>],
+    inputs: &[TensorIn<'_, T>],
     output_buffer: &mut [T],
     output_idx: usize,
     f: F,
@@ -180,7 +180,7 @@ fn remove_idx(l: &Layout, idx: usize) -> Layout {
 
 #[inline]
 pub(crate) fn compute_reduction<T: Copy, F: Fn(T, T) -> T>(
-    inputs: &[TensorData<T>],
+    inputs: &[TensorIn<'_, T>],
     output_buffer: &mut [T],
     start_value: T,
     op: F,
@@ -232,7 +232,7 @@ pub(crate) fn compute_reduction<T: Copy, F: Fn(T, T) -> T>(
 
 #[inline]
 pub fn compute_reduction_axis<T: Copy, F: Fn(T, T) -> T>(
-    inputs: &[TensorData<T>],
+    inputs: &[TensorIn<'_, T>],
     axis: usize,
     output_buffer: &mut [T],
     output_layout: &Layout,
@@ -398,7 +398,7 @@ pub fn compute_reduction_axis<T: Copy, F: Fn(T, T) -> T>(
 
 #[inline]
 pub(crate) fn compute_mean<T: Numeric + FromIndex>(
-    inputs: &[TensorData<T>],
+    inputs: &[TensorIn<'_, T>],
     output_buffer: &mut [T],
 ) {
     compute_reduction(inputs, output_buffer, T::ZERO, |x, y| x + y);
@@ -408,7 +408,7 @@ pub(crate) fn compute_mean<T: Numeric + FromIndex>(
 
 #[inline]
 pub fn compute_mean_axis<T: Numeric + FromIndex>(
-    inputs: &[TensorData<T>],
+    inputs: &[TensorIn<'_, T>],
     axis: usize,
     output_buffer: &mut [T],
     output_layout: &Layout,

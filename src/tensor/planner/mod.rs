@@ -6,7 +6,7 @@ mod lower;
 mod packing;
 mod sort;
 
-pub(crate) use exec::{BakedOutputKind, CacheOutputKind, ExecInstr, ExecKind, OutputKind};
+pub(crate) use exec::{BakedOutputKind, CacheOutputKind, ExecKind, OutputKind};
 pub(crate) use lower::{ExecutorPlan, InstrId, NULL_ID, plan};
 
 use crate::tensor::backend::Backend;

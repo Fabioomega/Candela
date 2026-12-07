@@ -1,12 +1,12 @@
 use crate::tensor::Dimension;
 use crate::tensor::backend::common::clone_to_buffer;
-use crate::tensor::storage::TensorData;
+use crate::tensor::storage::TensorIn;
 use cblas_sys::CBLAS_LAYOUT::{self, CblasRowMajor};
 use cblas_sys::CBLAS_TRANSPOSE::{self, CblasNoTrans, CblasTrans};
 
 // TODO: Add a variant for tensors contiguous at the second dimension.
 pub(crate) fn compute_matmul_sum<T: Copy>(
-    inputs: &[TensorData<T>],
+    inputs: &[TensorIn<'_, T>],
     alpha: T,
     beta: T,
     output_buffer: &mut [T],

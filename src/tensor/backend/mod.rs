@@ -10,7 +10,7 @@ use std::fmt::Debug;
 
 use crate::tensor::mem_formats::layout::Layout;
 use crate::tensor::ops::def_op::OpKind;
-use crate::tensor::storage::TensorData;
+use crate::tensor::storage::TensorIn;
 use crate::tensor::traits::Numeric;
 
 /// Scalar element type the tensor framework supports.
@@ -26,14 +26,14 @@ pub trait ComputeFor<B: Backend>: Dtype {
         op: &OpKind<Self>,
         output_buffer: &mut [Self],
         output_layout: &Layout,
-        inputs: &[TensorData<Self>],
+        inputs: &[TensorIn<'_, Self>],
     );
 
     fn compute_inplace(
         op: &OpKind<Self>,
         output_buffer: &mut [Self],
         output_layout: &Layout,
-        inputs: &[TensorData<Self>],
+        inputs: &[TensorIn<'_, Self>],
         output_idx: usize,
     );
 }
@@ -87,7 +87,7 @@ pub trait Backend: Sized + Debug {
         op: &OpKind<T>,
         output_buffer: &mut [T],
         output_layout: &Layout,
-        inputs: &[TensorData<T>],
+        inputs: &[TensorIn<'_, T>],
     ) where
         T: Dtype + ComputeFor<Self>;
 
@@ -102,7 +102,7 @@ pub trait Backend: Sized + Debug {
         op: &OpKind<T>,
         output_buffer: &mut [T],
         output_layout: &Layout,
-        inputs: &[TensorData<T>],
+        inputs: &[TensorIn<'_, T>],
         output_idx: usize,
     ) where
         T: Dtype + ComputeFor<Self>;

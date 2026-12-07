@@ -6,7 +6,7 @@ use crate::tensor::backend::{Backend, ComputeFor, DefaultBackend};
 use crate::tensor::executor::{run_plan, run_plan_in};
 use crate::tensor::graph::{NodeKind, TensorGraphBaked, TensorGraphNode, TensorGraphSlot};
 use crate::tensor::planner::{ALIGNMENT_BYTES, ExecutorPlan, InstrId, plan};
-use crate::tensor::storage::TensorData;
+use crate::tensor::storage::TensorStorage;
 use crate::tensor::traits::{Composable, Numeric, Operand};
 use crate::{Dimension, Layout, OpError, Tensor, TensorPromise};
 
@@ -555,9 +555,9 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
     ) -> Result<Tensor<T, B>, OpError> {
         self.run_validate_arguments(inputs)?;
 
-        let external: Vec<(InstrId, TensorData<T>)> =
+        let external: Vec<(InstrId, TensorStorage<T>)> =
             zip(inputs.iter(), self.plan.externals.iter())
-                .map(|(t, (_, id))| (*id, t.graph.data.clone()))
+                .map(|(t, (_, id))| (*id, t.graph.data.as_tensor_storage()))
                 .collect();
 
         let output = run_plan_in(&self.plan, external, out, arena);
@@ -568,9 +568,9 @@ impl<T: Clone + PartialEq + ComputeFor<B>, B: Backend> Skeleton<T, B> {
     pub fn run_into(&self, inputs: &[&Tensor<T, B>], out: Vec<T>) -> Result<Tensor<T, B>, OpError> {
         self.run_validate_arguments(inputs)?;
 
-        let external: Vec<(InstrId, TensorData<T>)> =
+        let external: Vec<(InstrId, TensorStorage<T>)> =
             zip(inputs.iter(), self.plan.externals.iter())
-                .map(|(t, (_, id))| (*id, t.graph.data.clone()))
+                .map(|(t, (_, id))| (*id, t.graph.data.as_tensor_storage()))
                 .collect();
 
         Ok(Tensor::from_data(run_plan(&self.plan, external, out)))

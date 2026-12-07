@@ -10,7 +10,7 @@ use crate::tensor::mem_formats::layout::Layout;
 use crate::tensor::ops::def_op::{
     Contraction, Elementwise, OpKind, OpKindScalar, Reduction, Sign, Transform,
 };
-use crate::tensor::storage::TensorData;
+use crate::tensor::storage::TensorIn;
 use intel_mkl_sys::{vsExp, vsLn, vsLog2, vsTanh};
 use wide::f32x16;
 
@@ -164,7 +164,7 @@ pub(crate) fn compute_op(
     op: &OpKind<f32>,
     output_buffer: &mut [f32],
     output_layout: &Layout,
-    inputs: &[TensorData<f32>],
+    inputs: &[TensorIn<'_, f32>],
 ) {
     match op {
         OpKind::Elementwise { e, .. } => match e {
@@ -273,7 +273,7 @@ pub(crate) fn compute_op_inplace(
     op: &OpKind<f32>,
     output_buffer: &mut [f32],
     output_layout: &Layout,
-    inputs: &[TensorData<f32>],
+    inputs: &[TensorIn<'_, f32>],
     output_idx: usize,
 ) {
     match op {

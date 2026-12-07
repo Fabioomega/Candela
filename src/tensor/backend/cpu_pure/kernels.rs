@@ -2,7 +2,7 @@ use std::iter::zip;
 
 use crate::Dimension;
 use crate::tensor::backend::common::clone_to_buffer;
-use crate::tensor::storage::TensorData;
+use crate::tensor::storage::TensorIn;
 
 type MatMulFn<T> = unsafe fn(
     m: usize,
@@ -23,7 +23,7 @@ type MatMulFn<T> = unsafe fn(
 
 #[inline]
 pub fn compute_matmul_sum<T: Clone>(
-    inputs: &[TensorData<T>],
+    inputs: &[TensorIn<'_, T>],
     alpha: T,
     beta: T,
     output_buffer: &mut [T],

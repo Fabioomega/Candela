@@ -2,111 +2,45 @@ use std::iter::zip;
 use std::ops::Index;
 use std::sync::Arc;
 
+use crate::OpError;
 use crate::tensor::iter::{InformedIter, Iter, StepInfo};
 use crate::tensor::mem_formats::layout::{Layout, validate_shape};
 use crate::tensor::traits::Dimension;
 use crate::tensor::walker::all2;
-use crate::{OpError, SliceRange};
-
-//////////////////////////////////////////////////////////////////////////////////////////////////
-
-// TODO: When handling type casting we need to change this
-// to account for alignment.
-#[derive(Debug)]
-enum StorageKind<T> {
-    Global(Arc<Vec<T>>),
-    Arena { base: *mut T, len: usize },
-}
-
-// SAFETY: The `StorageKind::Arena` never scapes run-plan so any user-observable storage
-// is `StorageKind::Global`.
-unsafe impl<T: Send> Send for StorageKind<T> {}
-unsafe impl<T: Sync> Sync for StorageKind<T> {}
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
 
 #[derive(Debug)]
 pub struct Storage<T> {
-    storage: StorageKind<T>,
+    storage: Arc<Vec<T>>,
 }
 
 impl<T> Storage<T> {
     #[inline]
-    pub fn empty() -> Self {
-        Self {
-            storage: StorageKind::Global(Arc::new(Vec::new())),
-        }
-    }
-
-    #[inline]
     pub fn from_arc(buffer: Arc<Vec<T>>) -> Self {
-        Self {
-            storage: StorageKind::Global(buffer),
-        }
+        Self { storage: buffer }
     }
 
     #[inline]
     pub fn from_vec(vector: Vec<T>) -> Self {
         Self {
-            storage: StorageKind::Global(Arc::new(vector)),
-        }
-    }
-
-    #[inline]
-    pub fn from_iter<I>(iter: I) -> Self
-    where
-        I: IntoIterator<Item = T>,
-    {
-        let vector = std::vec::Vec::from_iter(iter);
-        Self::from_vec(vector)
-    }
-
-    #[inline]
-    pub(crate) unsafe fn from_raw_parts(base: *mut T, len: usize) -> Self {
-        Self {
-            storage: StorageKind::Arena { base, len },
+            storage: Arc::new(vector),
         }
     }
 
     #[inline]
     pub(crate) fn try_into_buffer(self) -> Option<Vec<T>> {
-        match self.storage {
-            StorageKind::Arena { .. } => None,
-            StorageKind::Global(v) => Arc::into_inner(v),
-        }
+        Arc::into_inner(self.storage)
     }
 
     #[inline]
     pub fn data(&self) -> &[T] {
-        match &self.storage {
-            StorageKind::Global(buffer) => buffer,
-            StorageKind::Arena { base, len } => unsafe { std::slice::from_raw_parts(*base, *len) },
-        }
-    }
-
-    #[inline]
-    pub fn mut_data(&mut self) -> Option<&mut [T]> {
-        match &mut self.storage {
-            StorageKind::Global(buffer) => Arc::get_mut(buffer).map(|buffer| buffer.as_mut()),
-            StorageKind::Arena { base, len } => unsafe {
-                Some(std::slice::from_raw_parts_mut(*base, *len))
-            },
-        }
+        &self.storage
     }
 
     #[inline]
     pub fn as_ptr(&self) -> *const T {
         self.data().as_ptr()
-    }
-
-    #[inline]
-    pub fn as_mut_ptr(&mut self) -> Option<*mut T> {
-        self.mut_data().map(|data| data.as_mut_ptr())
-    }
-
-    #[inline]
-    pub fn is_arena_backed(&self) -> bool {
-        matches!(self.storage, StorageKind::Arena { .. })
     }
 }
 
@@ -114,27 +48,20 @@ impl<T: Clone> Storage<T> {
     #[inline]
     pub fn from_scalar(scalar: T, len: usize) -> Self {
         Self {
-            storage: StorageKind::Global(Arc::new(vec![scalar; len])),
+            storage: Arc::new(vec![scalar; len]),
         }
     }
 
     #[inline]
     pub fn deep_clone(&self) -> Self {
-        if let StorageKind::Global(buffer) = &self.storage {
-            let b = buffer.to_vec();
-            Storage::from_vec(b)
-        } else {
-            unreachable!("this function can only be called when the buffer is not arena-based");
-        }
+        let b = self.storage.to_vec();
+        Storage::from_vec(b)
     }
 }
 
 impl<T> Clone for Storage<T> {
     fn clone(&self) -> Self {
-        match &self.storage {
-            StorageKind::Global(buffer) => Storage::from_arc(buffer.clone()),
-            StorageKind::Arena { base, len } => unsafe { Storage::from_raw_parts(*base, *len) },
-        }
+        Storage::from_arc(self.storage.clone())
     }
 }
 
@@ -159,15 +86,6 @@ impl<T: Clone> TensorData<T> {
 
         Self {
             storage: Storage::from_scalar(scalar, len),
-            layout: Layout::new(shape),
-        }
-    }
-
-    #[inline]
-    pub fn from_arc(buffer: Arc<Vec<T>>, shape: &[usize]) -> Self {
-        validate_shape(shape).unwrap_or_else(|e| panic!("{}", e));
-        Self {
-            storage: Storage::from_arc(buffer),
             layout: Layout::new(shape),
         }
     }
@@ -208,50 +126,13 @@ impl<T: Clone> TensorData<T> {
     }
 
     #[inline]
-    pub fn from_iter<I>(iter: I, shape: &[usize]) -> Self
-    where
-        I: IntoIterator<Item = T>,
-    {
-        validate_shape(shape).unwrap_or_else(|e| panic!("{}", e));
-        let vector = std::vec::Vec::from_iter(iter);
-        Self::from_vec(vector, shape, 0)
-    }
-
-    #[inline]
-    pub fn as_layout(&self, layout: Layout) -> Self {
-        Self {
-            storage: self.storage.clone(),
-            layout,
-        }
-    }
-
-    #[inline]
-    pub fn into_layout(mut self, layout: Layout) -> Self {
-        self.layout = layout;
-
-        self
-    }
-
-    #[inline]
     pub fn data(&self) -> &[T] {
         self.storage.data()
     }
 
     #[inline]
-    pub fn mut_data(&mut self) -> Option<&mut [T]> {
-        self.storage.mut_data()
-    }
-
-    #[inline]
     pub fn as_ptr(&self) -> *const T {
         self.storage.as_ptr().wrapping_add(self.offset())
-    }
-
-    #[inline]
-    pub fn as_mut_ptr(&mut self) -> Option<*mut T> {
-        self.storage
-            .as_mut_ptr()
-            .map(|ptr| ptr.wrapping_add(self.offset()))
     }
 
     #[inline]
@@ -292,15 +173,6 @@ impl<T: Clone> TensorData<T> {
     }
 
     #[inline]
-    // This is an internal method and should be, mostly used for
-    //  tests and the like. DO NOT USE IT IN ANYTHING USER FACING!
-    pub fn slice(&self, range: &[SliceRange]) -> Self {
-        let lay = self.layout.slice(range).unwrap();
-
-        self.as_layout(lay)
-    }
-
-    #[inline]
     pub fn get(&self, index: &[usize]) -> Result<&T, OpError> {
         if self.layout.shape().len() != index.len() {
             return Err(OpError::NotEnoughAxes(
@@ -328,17 +200,16 @@ impl<T: Clone> TensorData<T> {
     }
 
     #[inline]
-    pub fn as_contiguous(&self) -> Self {
-        if !self.is_contiguous() {
-            Self::from_iter(self.iter().cloned(), self.shape())
-        } else {
-            self.deep_clone()
-        }
+    pub fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     #[inline]
-    pub fn layout(&self) -> &Layout {
-        &self.layout
+    pub fn as_tensor_storage(&self) -> TensorStorage<T> {
+        TensorStorage::new(
+            StorageKind::Global(self.storage.storage.clone()),
+            self.layout.clone(),
+        )
     }
 }
 
@@ -430,5 +301,132 @@ impl<T: std::fmt::Display + Copy> std::fmt::Display for TensorData<T> {
         }
 
         Ok(())
+    }
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
+
+#[derive(Clone)]
+pub(crate) enum StorageKind<T> {
+    Global(Arc<Vec<T>>),
+    Local { ptr: *mut T, len: usize },
+}
+
+impl<T> StorageKind<T> {
+    pub fn from_vec(v: Vec<T>) -> Self {
+        StorageKind::Global(Arc::new(v))
+    }
+
+    pub fn from_local(ptr: *mut T, len: usize) -> Self {
+        StorageKind::Local { ptr, len }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TensorStorage<T> {
+    pub storage: StorageKind<T>,
+    layout: Layout,
+}
+
+impl<T: Clone> TensorStorage<T> {
+    #[inline]
+    pub fn new(storage: StorageKind<T>, layout: Layout) -> Self {
+        Self { storage, layout }
+    }
+
+    #[inline]
+    pub fn from_storage(s: &Storage<T>, layout: Layout) -> Self {
+        Self {
+            storage: StorageKind::Global(s.storage.clone()),
+            layout,
+        }
+    }
+
+    #[inline]
+    pub fn with_layout(&self, layout: Layout) -> Self {
+        Self {
+            storage: self.storage.clone(),
+            layout,
+        }
+    }
+
+    #[inline]
+    pub fn into_layout(mut self, layout: Layout) -> Self {
+        self.layout = layout;
+
+        self
+    }
+
+    #[inline]
+    pub fn mut_data(&mut self) -> Option<&mut [T]> {
+        match &mut self.storage {
+            StorageKind::Global(buffer) => Arc::get_mut(buffer).map(|buffer| buffer.as_mut()),
+            StorageKind::Local { ptr, len } => unsafe {
+                Some(std::slice::from_raw_parts_mut(*ptr, *len))
+            },
+        }
+    }
+
+    #[inline]
+    pub fn as_in(&self) -> TensorIn<'_, T> {
+        match &self.storage {
+            StorageKind::Local { ptr, len } => TensorIn::new(
+                unsafe { std::slice::from_raw_parts(*ptr, *len) },
+                &self.layout,
+            ),
+            StorageKind::Global(v) => TensorIn::new(&v, &self.layout),
+        }
+    }
+
+    #[inline]
+    pub fn into_data(self) -> TensorData<T> {
+        if let StorageKind::Global(v) = self.storage {
+            TensorData::new(Storage::from_arc(v), self.layout)
+        } else {
+            unreachable!("arenas cannot become TensorData at all")
+        }
+    }
+}
+
+impl<T> Dimension for TensorStorage<T> {
+    fn layout(&self) -> &Layout {
+        &self.layout
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TensorIn<'a, T> {
+    data: &'a [T],
+    layout: &'a Layout,
+}
+
+impl<'a, T> TensorIn<'a, T> {
+    pub fn new(data: &'a [T], layout: &'a Layout) -> Self {
+        Self { data, layout }
+    }
+
+    #[inline]
+    pub fn data(&self) -> &'a [T] {
+        self.data
+    }
+
+    #[inline]
+    pub fn as_ptr(&self) -> *const T {
+        self.data.as_ptr().wrapping_add(self.offset())
+    }
+
+    #[inline]
+    pub unsafe fn iter_as_layout<'b>(&'b self, layout: &'b Layout) -> Iter<'b, T> {
+        debug_assert!(
+            self.layout().len() >= layout.len() && self.layout.offset() >= layout.offset()
+        );
+
+        Iter::new(self.data(), layout)
+    }
+}
+
+impl<'a, T> Dimension for TensorIn<'a, T> {
+    fn layout(&self) -> &Layout {
+        &self.layout
     }
 }

@@ -12,15 +12,18 @@
 //!
 //! Both entry points write into a caller-owned `&mut [T]` and return nothing,
 //! so the `run` / `run_inplace` helpers below own the destination buffer and
-//! hand it back as a `TensorData` for the assertions to read.
+//! hand it back as a `TensorData` for the assertions to read. The kernels read
+//! their inputs as borrowed `TensorIn` views, so the same helpers also borrow
+//! the test's owned `TensorData` inputs into that form.
 
 use crate::tensor::backend::cpu_pure::CpuPure;
 use crate::tensor::backend::{Backend, ComputeFor, Dtype};
 use crate::tensor::mem_formats::layout::Layout;
+use crate::tensor::mem_formats::slice::SliceRange;
 use crate::tensor::ops::def_op::{
     Contraction, Elementwise, OpKind, OpKindScalar, Reduction, Sign, Transform,
 };
-use crate::tensor::storage::TensorData;
+use crate::tensor::storage::{TensorData, TensorIn};
 use crate::tensor::traits::{Dimension, FromIndex};
 
 #[cfg(feature = "mkl")]
@@ -59,12 +62,26 @@ fn td<T: TestScalar>(data: &[f64], shape: &[usize]) -> TensorData<T> {
 }
 
 fn arange<T: TestScalar>(n: usize, shape: &[usize]) -> TensorData<T> {
-    TensorData::from_iter((0..n).map(T::from_index), shape)
+    TensorData::from_vec((0..n).map(T::from_index).collect(), shape, 0)
+}
+
+/// A view of `t` restricted to `range`, sharing its buffer. The bodies use it to
+/// build non-contiguous inputs.
+fn slice<T: Clone>(t: &TensorData<T>, range: &[SliceRange]) -> TensorData<T> {
+    TensorData::new(t.storage.clone(), t.layout().slice(range).unwrap())
 }
 
 /// Every body carries this bound; naming it once keeps the signatures readable.
 trait Case<B: Backend>: TestScalar + ComputeFor<B> {}
 impl<B: Backend, T: TestScalar + ComputeFor<B>> Case<B> for T {}
+
+/// Borrows each owned tensor as the `TensorIn` view the kernels read from.
+fn views<T: Clone>(tensors: &[TensorData<T>]) -> Vec<TensorIn<'_, T>> {
+    tensors
+        .iter()
+        .map(|t| TensorIn::new(t.data(), t.layout()))
+        .collect()
+}
 
 /// Runs `op` into a fresh buffer sized from `output_layout`, and pairs the two
 /// back up so the assertions can read the result as a tensor.
@@ -75,7 +92,7 @@ fn run<B: Backend, T: Case<B>>(
 ) -> TensorData<T> {
     let mut buffer = vec![T::ZERO; output_layout.len()];
 
-    B::compute(op, &mut buffer, output_layout, inputs);
+    B::compute(op, &mut buffer, output_layout, &views(inputs));
 
     TensorData::from_vec_with_layout(buffer, output_layout.clone())
 }
@@ -98,7 +115,7 @@ fn run_inplace<B: Backend, T: Case<B>>(
         .map(|(_, input)| input)
         .collect();
 
-    B::compute_inplace(op, &mut buffer, output_layout, &rest, output_idx);
+    B::compute_inplace(op, &mut buffer, output_layout, &views(&rest), output_idx);
 
     TensorData::from_vec_with_layout(buffer, output_layout.clone())
 }
@@ -106,7 +123,7 @@ fn run_inplace<B: Backend, T: Case<B>>(
 // ── compute ───────────────────────────────────────────────────────────────────
 
 fn as_contiguous_non_contiguous_input<B: Backend, T: Case<B>>() {
-    let t = TensorData::from_scalar(T::ONE, &[7, 7]).slice(s![.., 1..2]);
+    let t = slice(&TensorData::from_scalar(T::ONE, &[7, 7]), s![.., 1..2]);
 
     let output = run::<B, T>(
         &OpKind::Transform(Transform::AsContiguous),
@@ -133,7 +150,7 @@ fn scalar_op_axby_contiguous<B: Backend, T: Case<B>>() {
 fn scalar_op_axby_non_contiguous<B: Backend, T: Case<B>>() {
     // Column slice of [3,4] → shape [3,1], stride [4,1], non-contiguous.
     let base = TensorData::from_scalar(T::ONE, &[3, 4]);
-    let input = base.slice(s![.., 0..1]);
+    let input = slice(&base, s![.., 0..1]);
     let output = run::<B, T>(
         &OpKind::Elementwise {
             arity: 1,
@@ -201,7 +218,7 @@ fn scalar_op_inv_non_contiguous<B: Backend, T: Case<B>>() {
     // Column slice of [3,4] → shape [3,1], stride [4,1], non-contiguous, so this
     // takes the per-element path rather than the contiguous-chunk one.
     let base = TensorData::from_scalar(T::v(4.0), &[3, 4]);
-    let input = base.slice(s![.., 0..1]);
+    let input = slice(&base, s![.., 0..1]);
     let output = run::<B, T>(
         &OpKind::Elementwise {
             arity: 1,
@@ -249,7 +266,7 @@ fn add_lhs_non_contiguous<B: Backend, T: Case<B>>() {
     // lhs: [3,4] sliced to [3,2] - non-contiguous, all 1.0
     // rhs: contiguous [3,2], all 2.0
     let base = TensorData::from_scalar(T::ONE, &[3, 4]);
-    let lhs = base.slice(s![.., 0..2]);
+    let lhs = slice(&base, s![.., 0..2]);
     let rhs = TensorData::from_scalar(T::v(2.0), &[3, 2]);
     let output = run::<B, T>(
         &OpKind::Elementwise {
@@ -267,7 +284,7 @@ fn add_rhs_non_contiguous<B: Backend, T: Case<B>>() {
     // rhs: [3,4] sliced to [3,2] - non-contiguous, all 2.0
     let lhs = TensorData::from_scalar(T::ONE, &[3, 2]);
     let base = TensorData::from_scalar(T::v(2.0), &[3, 4]);
-    let rhs = base.slice(s![.., 0..2]);
+    let rhs = slice(&base, s![.., 0..2]);
     let output = run::<B, T>(
         &OpKind::Elementwise {
             arity: 2,
@@ -281,9 +298,9 @@ fn add_rhs_non_contiguous<B: Backend, T: Case<B>>() {
 
 fn add_both_non_contiguous<B: Backend, T: Case<B>>() {
     let base_a = TensorData::from_scalar(T::ONE, &[3, 4]);
-    let lhs = base_a.slice(s![.., 0..2]);
+    let lhs = slice(&base_a, s![.., 0..2]);
     let base_b = TensorData::from_scalar(T::v(2.0), &[3, 4]);
-    let rhs = base_b.slice(s![.., 0..2]);
+    let rhs = slice(&base_b, s![.., 0..2]);
     let output = run::<B, T>(
         &OpKind::Elementwise {
             arity: 2,
@@ -656,7 +673,7 @@ fn sum_1d<B: Backend, T: Case<B>>() {
 fn sum_non_contiguous<B: Backend, T: Case<B>>() {
     // Column 0 of [[0,1,2],[3,4,5]] is [0,3] → sum = 3
     let base: TensorData<T> = arange(6, &[2, 3]);
-    let input = base.slice(s![.., 0..1]);
+    let input = slice(&base, s![.., 0..1]);
     let output = run::<B, T>(
         &OpKind::Reduction(Reduction::Sum),
         &Layout::new(1),
@@ -740,7 +757,7 @@ fn max_1d<B: Backend, T: Case<B>>() {
 fn max_non_contiguous<B: Backend, T: Case<B>>() {
     // Column 0 of [[0,1,2],[3,4,5]] is [0,3] → max = 3
     let base: TensorData<T> = arange(6, &[2, 3]);
-    let input = base.slice(s![.., 0..1]);
+    let input = slice(&base, s![.., 0..1]);
     let output = run::<B, T>(
         &OpKind::Reduction(Reduction::Max),
         &Layout::new(1),
@@ -798,7 +815,7 @@ fn mean_1d<B: Backend, T: Case<B>>() {
 fn mean_non_contiguous<B: Backend, T: Case<B>>() {
     // Column 0 of [[0,1,2],[3,4,5]] is [0,3] → mean = 1.5
     let base: TensorData<T> = arange(6, &[2, 3]);
-    let input = base.slice(s![.., 0..1]);
+    let input = slice(&base, s![.., 0..1]);
     let output = run::<B, T>(
         &OpKind::Reduction(Reduction::Mean),
         &Layout::new(1),

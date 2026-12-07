@@ -14,7 +14,7 @@ use crate::tensor::mem_formats::layout::Layout;
 use crate::tensor::ops::def_op::{
     Contraction, Elementwise, OpKind, OpKindScalar, Reduction, Sign, Transform,
 };
-use crate::tensor::storage::TensorData;
+use crate::tensor::storage::TensorIn;
 
 const LANE_WIDTH: usize = 8;
 const TILE_SIZE: usize = 2048;
@@ -160,7 +160,7 @@ pub(crate) fn compute_op(
     op: &OpKind<f64>,
     output_buffer: &mut [f64],
     output_layout: &Layout,
-    inputs: &[TensorData<f64>],
+    inputs: &[TensorIn<'_, f64>],
 ) {
     match op {
         OpKind::Elementwise { e, .. } => match e {
@@ -257,7 +257,7 @@ pub(crate) fn compute_op_inplace(
     op: &OpKind<f64>,
     output_buffer: &mut [f64],
     output_layout: &Layout,
-    inputs: &[TensorData<f64>],
+    inputs: &[TensorIn<'_, f64>],
     output_idx: usize,
 ) {
     match op {
