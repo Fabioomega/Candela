@@ -296,11 +296,7 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> CachedTensorPromise<T, B> {
     pub fn clone_and_materialize(&self) -> Tensor<T> {
         // TODO: Once the cuda async is implemented, it would be ideal to change this to an async
         // OnceCell from tokio or some other library
-        let tensor = self
-            .graph
-            .cache
-            .get_or_init(|| self.plan().materialize_data())
-            .clone();
+        let tensor = self.plan().materialize_data();
 
         Tensor::from_data(tensor)
     }
