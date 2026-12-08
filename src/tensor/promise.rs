@@ -281,7 +281,10 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> CachedTensorPromise<T, B> {
         if let Some(tensor) = self.graph.get_cache() {
             Tensor::from_data(tensor.clone())
         } else {
-            self.clone_and_materialize()
+            // TODO: Once the cuda async is implemented, it would be ideal to change this to an async
+            // OnceCell from tokio or some other library
+            let tensor = self.plan().materialize_data();
+            Tensor::from_data(tensor)
         }
     }
 
@@ -289,16 +292,13 @@ impl<T: NumberLike + ComputeFor<B>, B: Backend> CachedTensorPromise<T, B> {
     ///
     /// See [`TensorPromise::materialize`] for details.
     pub fn materialize(self) -> Tensor<T> {
-        self.clone_and_materialize()
+        self.snapshot()
     }
 
     /// Same as [`.materialize()`](Self::materialize) but does not consume self.
+    /// It's an alias to [`.snapshot()`](Self::snapshot).
     pub fn clone_and_materialize(&self) -> Tensor<T> {
-        // TODO: Once the cuda async is implemented, it would be ideal to change this to an async
-        // OnceCell from tokio or some other library
-        let tensor = self.plan().materialize_data();
-
-        Tensor::from_data(tensor)
+        self.snapshot()
     }
 
     /// Creates a [`SkeletonSlot`] shaped like this promise's output.
