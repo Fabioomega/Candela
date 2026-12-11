@@ -10,9 +10,8 @@ use crate::{Dimension, Layout};
 
 #[inline]
 pub fn compute_scalar<const TILE: usize, T, F, E, R>(
-    src: &[T],
+    src: TensorIn<'_, T>,
     dst: &mut [T],
-    layout: &Layout,
     ops: &[OpKindScalar<T>],
     op_out: F,
     op_element: E,
@@ -51,7 +50,7 @@ pub fn compute_scalar<const TILE: usize, T, F, E, R>(
 
     let elem = |src| op_element(ops, src);
 
-    map_chunk(src, layout, dst, ch, elem);
+    map_chunk(src, dst, ch, elem);
 }
 
 #[inline]
@@ -125,14 +124,7 @@ pub fn compute_elementwise<T: Numeric, F: Fn(T, T) -> T>(
     let a = &inputs[0];
     let b = &inputs[1];
 
-    map2(
-        a.data(),
-        a.layout(),
-        b.data(),
-        b.layout(),
-        output_buffer,
-        op,
-    );
+    map2(a.clone(), b.clone(), output_buffer, op);
 }
 
 #[inline]
@@ -141,7 +133,7 @@ fn compute_elementwise_inplace_internal<T: Numeric, F: Fn(T, T) -> T>(
     other: &TensorIn<'_, T>,
     op: F,
 ) {
-    map2_inplace(output, other.data(), other.layout(), op);
+    map2_inplace(output, other.clone(), op);
 }
 
 #[inline]
@@ -227,7 +219,7 @@ pub(crate) fn compute_reduction<T: Copy, F: Fn(T, T) -> T>(
     };
 
     let elem = |acc, x| op(acc, x);
-    output_buffer[0] = fold_chunk(input.data(), input.layout(), start_value, ch, elem);
+    output_buffer[0] = fold_chunk(input.clone(), start_value, ch, elem);
 }
 
 #[inline]
@@ -271,7 +263,7 @@ pub fn compute_reduction_axis<T: Copy, F: Fn(T, T) -> T>(
     };
 
     let walker = DimWalker::new([output_layout, input_layout]);
-    let (len, strides) = walker.strides();
+    let (len, strides) = walker.row();
 
     let chunk_len = len / LANE;
 
@@ -379,7 +371,7 @@ pub fn compute_reduction_axis<T: Copy, F: Fn(T, T) -> T>(
                     let mut pos = i_offset;
 
                     for _ in 0..n_size {
-                        acc = op(acc, input[pos + lane_start]);
+                        acc = op(acc, *unsafe { input.get_unchecked(pos + lane_start) });
 
                         pos = pos.wrapping_add_signed(axis_stride);
                     }

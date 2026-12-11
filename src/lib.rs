@@ -101,8 +101,8 @@ pub use tensor::arange;
 pub use tensor::errors::OpError;
 pub use tensor::traits::Composable;
 pub use tensor::{
-    CachedTensorPromise, Dimension, InformedIter, Iter, Layout, SliceRange, StepInfo, Tensor,
-    TensorPromise,
+    CachedTensorPromise, Dimension, InformedIter, Iter, Layout, PlannedPromise, SliceRange,
+    StepInfo, Tensor, TensorPromise,
 };
 
 pub mod backend {
@@ -117,6 +117,15 @@ pub mod skeleton {
         UnboundedPolicy,
     };
 }
+
+pub mod custom_kernel {
+    pub use crate::tensor::storage::TensorIn;
+    pub use crate::tensor::walker::{
+        DimWalker, Extent, all2, fold_chunk, fold_ref, map_chunk, map_chunk_inplace, map2,
+        map2_inplace,
+    };
+}
+
 /// Design documentation.
 ///
 /// Start with [`overview`](crate::docs::overview) for the whole pipeline, then

@@ -18,6 +18,13 @@ use crate::tensor::skeleton::{
 use crate::tensor::traits::{Dimension, Numeric, Operand};
 use crate::tensor::{CachedTensorPromise, Tensor, TensorPromise};
 
+#[cfg(feature = "unstable-kernels")]
+use crate::tensor::ops::def_op::{KernelFn, LayoutFn, Unstable};
+#[cfg(feature = "unstable-kernels")]
+use crate::tensor::storage::TensorIn;
+#[cfg(feature = "unstable-kernels")]
+use std::sync::Arc;
+
 //////////////////////////////////////////////////////////////
 
 struct NodeWithLayout<T: Numeric, B: Backend> {
@@ -959,6 +966,28 @@ where
     let layout = compute_layout(&op, &[source.layout()])?;
 
     Ok(TensorPromise::with_layout(op, input, layout))
+}
+
+//////////////////////////////////////////////////////////////
+
+#[cfg(feature = "unstable-kernels")]
+fn custom_impl<T, B, D1, D2>(
+    lhs: &D1,
+    others: &[&D2],
+    kernel: Arc<KernelFn<T>>,
+    layout: Arc<LayoutFn>,
+) -> Result<TensorPromise<T, B>, OpError>
+where
+    T: Numeric,
+    B: Backend,
+    D1: Operand<T, B>,
+    D2: Operand<T, B>,
+{
+    let inputs: Box<[NodeKind<T, B>]> = std::iter::once(lhs.to_node())
+        .chain(others.iter().map(|o| o.to_node()))
+        .collect();
+
+    TensorPromise::new(OpKind::Unstable(Unstable::Custom(kernel, layout)), inputs)
 }
 
 //////////////////////////////////////////////////////////////
@@ -2187,8 +2216,98 @@ macro_rules! impl_tensor_assign_ops {
 
 //////////////////////////////////////////////////////////////
 
+macro_rules! impl_custom {
+    ($ty:ident) => {
+        #[cfg(feature = "unstable-kernels")]
+        impl<T, B> $ty<T, B>
+        where
+            T: Numeric,
+            B: Backend,
+        {
+            // TODO: This is a bastardized version of a custom op that should be supported
+            // after CUDA is implemented. Let's fix this stuff before 1.0.
+            /// Runs a user-supplied kernel as a graph op.
+            ///
+            /// The op's inputs are `self` followed by `others`, in that order.
+            /// `layout` receives their layouts and returns the output shape (any
+            /// [`IntoShape`], e.g. `[m, n]` or a `Vec<usize>`). `kernel` then receives:
+            /// - `out`: a fresh contiguous buffer holding exactly as many elements
+            ///   as the output shape. Its initial contents are unspecified, so the
+            ///   kernel must write every element.
+            /// - the output layout.
+            /// - the inputs, each as its buffer paired with the layout that indexes it.
+            ///   Inputs may be views (transposed, sliced, broadcast), so don't assume
+            ///   they are contiguous.
+            ///
+            /// Every call wraps the closures in a new op, so the graph treats two
+            /// `custom` calls as different ops even when the closures are identical.
+            ///
+            /// For a single-input op, pass an empty slice with a type hint:
+            /// `&[] as &[&Tensor<f32>]`.
+            ///
+            /// Note: DO NOT RELY ON THIS FOR ANY FUNCTIONALITY! THIS IS UNSTABLE
+            /// AND THE API WILL BE CHANGED IN THE FUTURE!
+            ///
+            /// # Examples
+            ///
+            /// ```
+            /// use candela::{Dimension, Tensor};
+            ///
+            /// let a = Tensor::from_slice(&[1.0f32, 2.0, 3.0, 4.0], &[2, 2]);
+            /// let b = Tensor::from_slice(&[10.0f32, 20.0, 30.0, 40.0], &[2, 2]);
+            ///
+            /// // Elementwise add, assuming contiguous inputs.
+            /// let c = a
+            ///     .custom(
+            ///         &[&b],
+            ///         |out, _, ins| {
+            ///             let (x, y) = (ins[0].data(), ins[1].data());
+            ///             for i in 0..out.len() {
+            ///                 out[i] = x[i] + y[i];
+            ///             }
+            ///         },
+            ///         |ls| Ok(ls[0].shape().to_vec()),
+            ///     )
+            ///     .unwrap()
+            ///     .materialize();
+            ///
+            /// assert_eq!(c.shape(), &[2, 2]);
+            /// assert_eq!(c.data(), &[11.0, 22.0, 33.0, 44.0]);
+            /// ```
+            ///
+            /// # Errors
+            ///
+            /// Returns whatever error `layout` returns, or [`OpError::ZeroRankShape`] /
+            /// [`OpError::ZeroDim`] if the shape it returns is empty or has a zero-sized axis.
+            #[inline]
+            pub fn custom<D, K, L, S>(
+                &self,
+                others: &[&D],
+                kernel: K,
+                layout: L,
+            ) -> Result<<$ty<T, B> as BinaryResult<D, T, B>>::Output, OpError>
+            where
+                D: Operand<T, B>,
+                $ty<T, B>: BinaryResult<D, T, B>,
+                K: Fn(&mut [T], &Layout, &[TensorIn<'_, T>]) + Send + Sync + 'static,
+                L: Fn(&[&Layout]) -> Result<S, OpError> + Send + Sync + 'static,
+                S: IntoShape,
+            {
+                let layout: Arc<LayoutFn> =
+                    Arc::new(move |ls: &[&Layout]| layout(ls).map(IntoShape::into_shape));
+
+                custom_impl(self, others, Arc::new(kernel), layout)
+                    .map(<$ty<T, B> as BinaryResult<D, T, B>>::wrap)
+            }
+        }
+    };
+}
+
+//////////////////////////////////////////////////////////////
+
 macro_rules! impl_all_ops {
     ($ty:ident) => {
+        impl_custom!($ty);
         impl_reshape_like!($ty);
         impl_unary_scalar_ops!($ty);
         impl_op_scalar!($ty);

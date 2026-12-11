@@ -169,18 +169,16 @@ pub(crate) fn compute_op(
     match op {
         OpKind::Elementwise { e, .. } => match e {
             Elementwise::ScalarOp(s) => compute_scalar::<TILE_SIZE, f32, _, _, _>(
-                inputs[0].data(),
+                inputs[0].clone(),
                 output_buffer,
-                inputs[0].layout(),
                 std::slice::from_ref(s),
                 compute_out,
                 compute_element,
                 compute_inplace,
             ),
             Elementwise::FusedScalar(ss) => compute_scalar::<TILE_SIZE, f32, _, _, _>(
-                inputs[0].data(),
+                inputs[0].clone(),
                 output_buffer,
-                inputs[0].layout(),
                 ss,
                 compute_out,
                 compute_element,
@@ -201,14 +199,9 @@ pub(crate) fn compute_op(
             Reduction::SumAxis(axis, _) => {
                 let axis = normalize_axis(*axis, inputs[0].shape().len());
 
-                compute_reduction_axis(
-                    inputs,
-                    axis,
-                    output_buffer,
-                    inputs[0].layout(),
-                    0.0,
-                    |x, y| x + y,
-                );
+                compute_reduction_axis(inputs, axis, output_buffer, output_layout, 0.0, |x, y| {
+                    x + y
+                });
             }
             Reduction::Max => {
                 compute_reduction(inputs, output_buffer, f32::NEG_INFINITY, |x, y| {
@@ -258,6 +251,12 @@ pub(crate) fn compute_op(
         OpKind::References(_) => {
             unreachable!("a reference should never appear here");
         }
+        #[cfg(feature = "unstable-kernels")]
+        OpKind::Unstable(u) => match u {
+            crate::tensor::ops::def_op::Unstable::Custom(compute, _) => {
+                compute(output_buffer, output_layout, inputs)
+            }
+        },
     };
 }
 

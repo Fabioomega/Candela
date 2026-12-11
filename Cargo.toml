@@ -18,6 +18,7 @@ name = "candela"
 default = ["rand", "tracing"]
 rand = ["dep:rand", "dep:rand_distr"]
 tracing = ["dep:tracing"]
+unstable-kernels = []
 # Enables the Intel MKL backend and makes it the `DefaultBackend`. Off by
 # default so the pure-Rust build skips compiling/linking MKL entirely.
 mkl = ["dep:intel-mkl-src", "dep:intel-mkl-sys", "dep:cblas", "dep:cblas-sys"]
@@ -34,6 +35,9 @@ rstest = "0.26.1"
 rstest_reuse = "0.7"
 cache-size = "0.7.0"
 rand = "0.10.2"
+# Self-reference: turns `unstable-kernels` on for every dev target (tests,
+# benches), so the reference kernels can run as custom graph ops.
+candela-tensor = { path = ".", features = ["unstable-kernels"] }
 
 
 [dependencies]

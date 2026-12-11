@@ -14,7 +14,7 @@ mod mem_formats;
 mod planner;
 pub mod shape;
 pub(crate) mod skeleton;
-mod storage;
+pub(crate) mod storage;
 pub(crate) mod traits;
 pub(crate) mod walker;
 
@@ -27,7 +27,7 @@ pub use convenience::*;
 pub use iter::{InformedIter, Iter, StepInfo};
 pub use mem_formats::layout::Layout;
 pub use mem_formats::slice::SliceRange;
-pub use promise::{CachedTensorPromise, TensorPromise};
+pub use promise::{CachedTensorPromise, PlannedPromise, TensorPromise};
 pub use shape::IntoShape;
 pub use tensor_interface::Tensor;
 pub use traits::Dimension;

@@ -239,10 +239,8 @@ where
         }
 
         all2(
-            self.data(),
-            self.layout(),
-            other.data(),
-            other.layout(),
+            TensorIn::new(self.data(), self.layout()),
+            TensorIn::new(other.data(), other.layout()),
             |&el1, &el2| el1 == el2,
         )
     }
@@ -401,7 +399,7 @@ pub struct TensorIn<'a, T> {
 }
 
 impl<'a, T> TensorIn<'a, T> {
-    pub fn new(data: &'a [T], layout: &'a Layout) -> Self {
+    pub(crate) fn new(data: &'a [T], layout: &'a Layout) -> Self {
         Self { data, layout }
     }
 

@@ -3,6 +3,7 @@ use std::iter::FusedIterator;
 use crate::tensor::MAX_DIMS;
 use crate::tensor::internals::calculate_adjacent_dim_stride;
 use crate::tensor::mem_formats::layout::Layout;
+use crate::tensor::storage::TensorIn;
 use crate::tensor::walker::fold_ref;
 
 /// Iterator over a tensor's elements in logical (row-major) order.
@@ -86,7 +87,7 @@ impl<'a, T> Iterator for Iter<'a, T> {
     where
         F: FnMut(B, Self::Item) -> B,
     {
-        fold_ref(self.data, self.layout, init, &mut f)
+        fold_ref(TensorIn::new(self.data, self.layout), init, &mut f)
     }
 }
 

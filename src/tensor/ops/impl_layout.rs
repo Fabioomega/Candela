@@ -122,6 +122,15 @@ pub fn compute_layout<T: Copy + Debug>(
                 }
             }
         },
+        #[cfg(feature = "unstable-kernels")]
+        OpKind::Unstable(u) => match u {
+            super::def_op::Unstable::Custom(_, l) => {
+                let (rank, shape) = l(inputs)?;
+                crate::tensor::mem_formats::layout::validate_shape(&shape[..rank])?;
+
+                Ok(Layout::new(&shape[..rank]))
+            }
+        },
     }
 }
 
