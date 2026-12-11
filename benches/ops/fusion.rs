@@ -1,15 +1,19 @@
-use candela::Layout;
-use candela::backend::{Backend, ComputeFor};
-use candela::skeleton::{Skeleton, SkeletonSlot};
-use criterion::{Criterion, criterion_group};
-use rand::distr::{Distribution, StandardUniform};
+//! Chains the graph is expected to fuse: `fusion/<chain>` (backend against a
+//! plain loop, and a hand-fused SIMD kernel where one exists),
+//! `fusion/softmax` and its row-width sweeps `fusion/softmax/width/<L2|DRAM>`.
 
-use crate::common::{FillConfig, ShapePolicy, SizeSpec, Variant, bench_fill};
-use crate::ops::{
-    Alloc, BenchScalar, Tier, bench_cells, bench_reference, bench_reference_pair, group,
+use candela::FloatLikeTensorElement;
+
+use crate::harness::{
+    Baseline, BenchScalar, CACHE, SizeSpec, Suite, Sweep, for_cells, for_dtypes, shape,
 };
 
-#[derive(Clone, Copy)]
+/// Row widths of the width sweeps: an extent-1 inner axis, tiny rows, one
+/// f32x16 vector, a worst-case SIMD tail, the default, wide rows, a few huge
+/// rows.
+const WIDTHS: [usize; 8] = [1, 3, 16, 64, 1023, 1024, 4096, 65536];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Chain {
     AffineCollapse,
     Chain2,
@@ -18,15 +22,15 @@ enum Chain {
     Sigmoid,
 }
 
-const CHAINS: [Chain; 5] = [
-    Chain::AffineCollapse,
-    Chain::Chain2,
-    Chain::Chain4,
-    Chain::RecipScaled,
-    Chain::Sigmoid,
-];
-
 impl Chain {
+    const ALL: [Chain; 5] = [
+        Chain::AffineCollapse,
+        Chain::Chain2,
+        Chain::Chain4,
+        Chain::RecipScaled,
+        Chain::Sigmoid,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             Chain::AffineCollapse => "affine_collapse",
@@ -53,125 +57,76 @@ impl Chain {
     }
 }
 
-fn builder<T, B>(chain: Chain) -> impl Fn(&[Layout]) -> Skeleton<T, B> + Copy
-where
-    T: BenchScalar + ComputeFor<B>,
-    B: Backend,
-{
-    move |layouts: &[Layout]| {
-        let x: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[0].clone());
-        let out = match chain {
-            Chain::AffineCollapse => (&x + T::from_f64(1.0)) * T::from_f64(2.0) - T::from_f64(3.0),
-            Chain::Chain2 => x.exp().ln(),
-            Chain::Chain4 => {
-                let y = (&x * T::from_f64(2.0) + T::from_f64(1.0)).exp();
-                let y = (y * T::from_f64(0.1) + T::from_f64(0.5)).tanh();
-                let y = (y * T::from_f64(1.5) + T::from_f64(0.2)).exp();
-                (y * T::from_f64(0.05) + T::from_f64(0.1)).ln()
-            }
-            Chain::RecipScaled => x.recip() * T::from_f64(3.0),
-            Chain::Sigmoid => ((-&x).exp() + T::from_f64(1.0)).recip(),
-        };
-        out.into_skeleton(std::slice::from_ref(&x)).unwrap()
-    }
-}
+pub fn register(s: &mut Suite) {
+    for chain in Chain::ALL {
+        let g = s.group(format!("fusion/{}", chain.name()), Sweep::new(1).sizes(CACHE));
 
-fn build_softmax<T, B>(layouts: &[Layout]) -> Skeleton<T, B>
-where
-    T: BenchScalar + ComputeFor<B>,
-    B: Backend,
-{
-    let x: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[0].clone());
-    let m = x.max_axis(-1, true).unwrap();
-    let e = (&x - &m).exp();
-    let s = e.sum_axis(-1, true).unwrap();
-    (e / s).into_skeleton(std::slice::from_ref(&x)).unwrap()
-}
+        for_cells!(|T, B, cell| {
+            g.skeleton(cell, move |x| {
+                let x = &x[0];
+                match chain {
+                    Chain::AffineCollapse => {
+                        (x + T::from_f64(1.0)) * T::from_f64(2.0) - T::from_f64(3.0)
+                    }
+                    Chain::Chain2 => x.exp().ln(),
+                    Chain::Chain4 => {
+                        let y = (x * T::from_f64(2.0) + T::from_f64(1.0)).exp();
+                        let y = (y * T::from_f64(0.1) + T::from_f64(0.5)).tanh();
+                        let y = (y * T::from_f64(1.5) + T::from_f64(0.2)).exp();
+                        (y * T::from_f64(0.05) + T::from_f64(0.1)).ln()
+                    }
+                    Chain::RecipScaled => x.recip() * T::from_f64(3.0),
+                    Chain::Sigmoid => ((-x).exp() + T::from_f64(1.0)).recip(),
+                }
+            })
+            .and_reuse();
+        });
 
-fn contig_cfg() -> FillConfig {
-    FillConfig::new(1).variants(&[Variant::Contig]).sizes(&[
-        SizeSpec::L1,
-        SizeSpec::L2,
-        SizeSpec::L3,
-        SizeSpec::Dram,
-    ])
-}
-
-fn softmax_cfg() -> FillConfig {
-    FillConfig::new(1)
-        .shape(ShapePolicy::Rows { inner: 1024 })
-        .variants(&[Variant::Contig])
-        .sizes(&[SizeSpec::L2, SizeSpec::L3, SizeSpec::Dram])
-}
-
-fn run<T, B>(c: &mut Criterion, cell: &str)
-where
-    T: BenchScalar + ComputeFor<B>,
-    StandardUniform: Distribution<T>,
-    B: Backend,
-{
-    for chain in CHAINS {
-        let mut g = group(c, &format!("fusion/{}", chain.name()), Tier::Fast);
-        bench_fill(&mut g, cell, &contig_cfg(), builder::<T, B>(chain));
-        g.finish();
-    }
-
-    let mut g = group(c, "fusion/softmax", Tier::Fast);
-    bench_fill(&mut g, cell, &softmax_cfg(), build_softmax::<T, B>);
-    g.finish();
-}
-
-fn run_reference<T>(c: &mut Criterion, dtype: &str)
-where
-    T: BenchScalar + ComputeFor<candela::backend::CpuPure>,
-    StandardUniform: Distribution<T>,
-{
-    for chain in CHAINS {
-        let mut g = group(c, &format!("fusion/{}", chain.name()), Tier::Fast);
-        let cfg = contig_cfg();
-
-        bench_reference_pair(
-            &mut g,
-            dtype,
-            &cfg,
-            builder::<T, _>(chain),
-            move |inputs: &[&[T]], out: &mut [T]| {
-                for (o, x) in out.iter_mut().zip(inputs[0]) {
+        for_dtypes!(|T, dtype| {
+            g.custom(dtype, "base", move |ins, out| {
+                for (o, x) in out.iter_mut().zip(ins[0].data()) {
                     *o = chain.scalar(*x);
                 }
-            },
-        );
-        g.finish();
+            })
+            .and_reuse();
+            if chain == Chain::Chain4 {
+                g.custom(dtype, "simd", |ins, out| T::simd_chain4(ins[0].data(), out));
+            }
+            if chain == Chain::Sigmoid {
+                g.custom(dtype, "simd", |ins, out| T::simd_sigmoid(ins[0].data(), out));
+            }
+        });
     }
 
-    let cfg = contig_cfg();
-    let mut g = group(c, "fusion/chain4", Tier::Fast);
-    bench_reference(
-        &mut g,
-        &format!("simd/{dtype}"),
-        &cfg,
-        builder::<T, _>(Chain::Chain4),
-        Alloc::Fresh,
-        |inputs: &[&[T]], out: &mut [T]| T::simd_chain4(inputs[0], out),
-    );
-    g.finish();
-
-    let mut g = group(c, "fusion/sigmoid", Tier::Fast);
-    bench_reference(
-        &mut g,
-        &format!("simd/{dtype}"),
-        &cfg,
-        builder::<T, _>(Chain::Sigmoid),
-        Alloc::Fresh,
-        |inputs: &[&[T]], out: &mut [T]| T::simd_sigmoid(inputs[0], out),
-    );
-    g.finish();
+    // Softmax over rows of 1024, then the row width walked at a fixed size
+    // (per element against `W = 1024`): width is the dimension softmax is
+    // defined by.
+    let mut groups = vec![(
+        "fusion/softmax".to_string(),
+        Sweep::new(1)
+            .shape(shape![N, 1024])
+            .sizes([SizeSpec::L2, SizeSpec::L3, SizeSpec::Dram]),
+        None,
+    )];
+    for size in [SizeSpec::L2, SizeSpec::Dram] {
+        groups.push((
+            format!("fusion/softmax/width/{}", size.label()),
+            Sweep::new(1).size(size).vary(shape![N, W], WIDTHS),
+            Some(Baseline::Param("1024")),
+        ));
+    }
+    for (name, sweep, baseline) in groups {
+        let g = s.group(name, sweep);
+        if let Some(b) = baseline {
+            g.baseline(b);
+        }
+        for_cells!(|T, B, cell| {
+            g.skeleton(cell, |x| {
+                let m = x[0].max_axis(-1, true).unwrap();
+                let e = (&x[0] - &m).exp();
+                let s = e.sum_axis(-1, true).unwrap();
+                e / s
+            });
+        });
+    }
 }
-
-fn fusion(c: &mut Criterion) {
-    bench_cells!(c, run);
-    run_reference::<f32>(c, "f32");
-    run_reference::<f64>(c, "f64");
-}
-
-criterion_group!(benches, fusion);

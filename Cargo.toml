@@ -35,10 +35,22 @@ rstest = "0.26.1"
 rstest_reuse = "0.7"
 cache-size = "0.7.0"
 rand = "0.10.2"
+regex = "1.13.2"
+serde_json = "1.0.157"
 # Self-reference: turns `unstable-kernels` on for every dev target (tests,
 # benches), so the reference kernels can run as custom graph ops.
 candela-tensor = { path = ".", features = ["unstable-kernels"] }
 
+# The bench harness pins itself to the P cores (benches/harness/pin.rs).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_SystemInformation",
+] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.191"
 
 [dependencies]
 tracing = { version = "0.1.44", optional = true }

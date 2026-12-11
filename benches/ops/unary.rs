@@ -1,13 +1,18 @@
-use candela::Layout;
-use candela::backend::{Backend, ComputeFor};
-use candela::skeleton::{Skeleton, SkeletonSlot};
-use criterion::{Criterion, criterion_group};
-use rand::distr::{Distribution, StandardUniform};
+//! Element-wise unary ops: `unary/<op>` (backend against reference kernels),
+//! `unary/exp/layouts` (what each layout costs the backend) and
+//! `unary/axby/width/<L2|DRAM>` (what the row width costs it).
 
-use crate::common::{FillConfig, SizeSpec, Variant, bench_fill};
-use crate::ops::{
-    Alloc, BenchScalar, SimdUnary, Tier, bench_cells, bench_reference, bench_reference_pair, group,
+use candela::FloatLikeTensorElement;
+
+use crate::harness::{
+    Baseline, BenchScalar, CACHE, SimdUnary, SizeSpec, Suite, Sweep, Variant, for_cells,
+    for_dtypes, shape,
 };
+
+/// Row widths of the width sweep: an extent-1 inner axis, tiny rows, one
+/// f32x16 vector, a worst-case SIMD tail, the default, wide rows, a few huge
+/// rows.
+const WIDTHS: [usize; 8] = [1, 3, 16, 64, 1023, 1024, 4096, 65536];
 
 #[derive(Clone, Copy)]
 enum Un {
@@ -20,17 +25,17 @@ enum Un {
     Tanh,
 }
 
-const OPS: [Un; 7] = [
-    Un::AxBy,
-    Un::Exp,
-    Un::Ln,
-    Un::Log2,
-    Un::Recip,
-    Un::ReLU,
-    Un::Tanh,
-];
-
 impl Un {
+    const ALL: [Un; 7] = [
+        Un::AxBy,
+        Un::Exp,
+        Un::Ln,
+        Un::Log2,
+        Un::Recip,
+        Un::ReLU,
+        Un::Tanh,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             Un::AxBy => "axby",
@@ -68,100 +73,62 @@ impl Un {
     }
 }
 
-fn builder<T, B>(op: Un) -> impl Fn(&[Layout]) -> Skeleton<T, B> + Copy
-where
-    T: BenchScalar + ComputeFor<B>,
-    B: Backend,
-{
-    move |layouts: &[Layout]| {
-        let x: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[0].clone());
-        let out = match op {
-            Un::AxBy => &x * T::from_f64(2.0) + T::from_f64(1.0),
-            Un::Exp => x.exp(),
-            Un::Ln => x.ln(),
-            Un::Log2 => x.log2(),
-            Un::Recip => x.recip(),
-            Un::ReLU => x.relu(),
-            Un::Tanh => x.tanh(),
-        };
-        out.into_skeleton(std::slice::from_ref(&x)).unwrap()
-    }
-}
+pub fn register(s: &mut Suite) {
+    for op in Un::ALL {
+        let g = s.group(format!("unary/{}", op.name()), Sweep::new(1).sizes(CACHE));
 
-fn contig_cfg() -> FillConfig {
-    FillConfig::new(1).variants(&[Variant::Contig]).sizes(&[
-        SizeSpec::L1,
-        SizeSpec::L2,
-        SizeSpec::L3,
-        SizeSpec::Dram,
-    ])
-}
+        for_cells!(|T, B, cell| {
+            g.skeleton(cell, move |x| match op {
+                Un::AxBy => &x[0] * T::from_f64(2.0) + T::from_f64(1.0),
+                Un::Exp => x[0].exp(),
+                Un::Ln => x[0].ln(),
+                Un::Log2 => x[0].log2(),
+                Un::Recip => x[0].recip(),
+                Un::ReLU => x[0].relu(),
+                Un::Tanh => x[0].tanh(),
+            })
+            .and_reuse();
+        });
 
-fn layout_cfg() -> FillConfig {
-    FillConfig::new(1)
-        .variants(&[
-            Variant::Contig,
-            Variant::Step,
-            Variant::Padded,
-            Variant::Transposed,
-        ])
-        .variant_sizes(&[SizeSpec::L2, SizeSpec::Dram])
-        .sizes(&[SizeSpec::L2, SizeSpec::Dram])
-}
-
-fn run<T, B>(c: &mut Criterion, cell: &str)
-where
-    T: BenchScalar + ComputeFor<B>,
-    StandardUniform: Distribution<T>,
-    B: Backend,
-{
-    for op in OPS {
-        let mut g = group(c, &format!("unary/{}", op.name()), Tier::Fast);
-        bench_fill(&mut g, cell, &contig_cfg(), builder::<T, B>(op));
-        g.finish();
-    }
-
-    let mut g = group(c, "unary/exp_layouts", Tier::Fast);
-    bench_fill(&mut g, cell, &layout_cfg(), builder::<T, B>(Un::Exp));
-    g.finish();
-}
-
-fn run_reference<T>(c: &mut Criterion, dtype: &str)
-where
-    T: BenchScalar + ComputeFor<candela::backend::CpuPure>,
-    StandardUniform: Distribution<T>,
-{
-    for op in OPS {
-        let mut g = group(c, &format!("unary/{}", op.name()), Tier::Fast);
-        let cfg = contig_cfg();
-
-        bench_reference_pair(
-            &mut g,
-            dtype,
-            &cfg,
-            builder::<T, _>(op),
-            move |inputs: &[&[T]], out: &mut [T]| {
-                for (o, x) in out.iter_mut().zip(inputs[0]) {
+        for_dtypes!(|T, dtype| {
+            g.custom(dtype, "base", move |ins, out| {
+                for (o, x) in out.iter_mut().zip(ins[0].data()) {
                     *o = op.scalar(*x);
                 }
-            },
-        );
-        bench_reference(
-            &mut g,
-            &format!("simd/{dtype}"),
-            &cfg,
-            builder::<T, _>(op),
-            Alloc::Fresh,
-            move |inputs: &[&[T]], out: &mut [T]| T::simd_map(inputs[0], out, op.simd()),
-        );
-        g.finish();
+            })
+            .and_reuse();
+            g.custom(dtype, "simd", move |ins, out| {
+                T::simd_map(ins[0].data(), out, op.simd())
+            });
+        });
+    }
+
+    // Square, so the transposed and padded layouts have an outer axis.
+    let g = s.group(
+        "unary/exp/layouts",
+        Sweep::new(1)
+            .shape(shape![N, N])
+            .layouts([
+                Variant::Contig,
+                Variant::Step,
+                Variant::Padded,
+                Variant::Transposed,
+            ])
+            .sizes([SizeSpec::L2, SizeSpec::Dram]),
+    );
+    for_cells!(|T, B, cell| {
+        g.skeleton(cell, |x| x[0].exp());
+    });
+    // The row width of a contiguous `[N, W]` input walked at a fixed size.
+    // The memory is one contiguous run at every `W`, so any slope is
+    // iteration overhead; `axby` rather than a transcendental so the op's own
+    // cost doesn't hide it.
+    for size in [SizeSpec::L2, SizeSpec::Dram] {
+        let name = format!("unary/axby/width/{}", size.label());
+        let g = s.group(name, Sweep::new(1).size(size).vary(shape![N, W], WIDTHS));
+        g.baseline(Baseline::Param("1024"));
+        for_cells!(|T, B, cell| {
+            g.skeleton(cell, |x| &x[0] * T::from_f64(2.0) + T::from_f64(1.0));
+        });
     }
 }
-
-fn unary(c: &mut Criterion) {
-    bench_cells!(c, run);
-    run_reference::<f32>(c, "f32");
-    run_reference::<f64>(c, "f64");
-}
-
-criterion_group!(benches, unary);

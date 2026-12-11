@@ -1,12 +1,8 @@
-use candela::Layout;
-use candela::backend::{Backend, ComputeFor};
-use candela::skeleton::{Skeleton, SkeletonSlot};
-use criterion::{Criterion, criterion_group};
-use rand::distr::{Distribution, StandardUniform};
+//! Element-wise binary ops: `binary/<op>` (backend against reference kernels)
+//! and `binary/add/layouts` (what each layout costs the backend).
 
-use crate::common::{FillConfig, ShapePolicy, SizeSpec, Variant, bench_fill};
-use crate::ops::{
-    Alloc, BenchScalar, SimdBinary, Tier, bench_cells, bench_reference, bench_reference_pair, group,
+use crate::harness::{
+    BenchScalar, CACHE, SimdBinary, SizeSpec, Suite, Sweep, Variant, for_cells, for_dtypes, shape,
 };
 
 #[derive(Clone, Copy)]
@@ -18,6 +14,8 @@ enum Bin {
 }
 
 impl Bin {
+    const ALL: [Bin; 4] = [Bin::Add, Bin::Sub, Bin::Mul, Bin::Div];
+
     fn name(self) -> &'static str {
         match self {
             Bin::Add => "add",
@@ -37,117 +35,73 @@ impl Bin {
     }
 }
 
-fn builder<T, B>(op: Bin) -> impl Fn(&[Layout]) -> Skeleton<T, B> + Copy
-where
-    T: BenchScalar + ComputeFor<B>,
-    B: Backend,
-{
-    move |layouts: &[Layout]| {
-        let a: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[0].clone());
-        let b: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[1].clone());
-        let out = match op {
-            Bin::Add => &a + &b,
-            Bin::Sub => &a - &b,
-            Bin::Mul => &a * &b,
-            Bin::Div => &a / &b,
-        };
-        out.into_skeleton(&[a, b]).unwrap()
-    }
-}
-
-fn contig_cfg() -> FillConfig {
-    FillConfig::new(2).variants(&[Variant::Contig]).sizes(&[
-        SizeSpec::L1,
-        SizeSpec::L2,
-        SizeSpec::L3,
-        SizeSpec::Dram,
-    ])
-}
-
-fn run<T, B>(c: &mut Criterion, cell: &str)
-where
-    T: BenchScalar + ComputeFor<B>,
-    StandardUniform: Distribution<T>,
-    B: Backend,
-{
-    for op in [Bin::Add, Bin::Sub, Bin::Mul, Bin::Div] {
-        let mut g = group(c, &format!("binary/{}", op.name()), Tier::Fast);
-        bench_fill(&mut g, cell, &contig_cfg(), builder::<T, B>(op));
-        g.finish();
-    }
-
-    let mut g = group(c, "binary/add_layouts", Tier::Fast);
-    bench_fill(&mut g, cell, &layout_cfg(), builder::<T, B>(Bin::Add));
-    g.finish();
-}
-
-fn layout_cfg() -> FillConfig {
-    FillConfig::new(2)
-        .shape(ShapePolicy::Rows { inner: 256 })
-        .variant_combos(&[
-            &[Variant::Contig, Variant::Contig],
-            &[Variant::Step, Variant::Step],
-            &[Variant::Padded, Variant::Padded],
-            &[Variant::Transposed, Variant::Transposed],
-            &[Variant::Contig, Variant::BcastOuter],
-            &[Variant::Contig, Variant::BcastInner],
-        ])
-        .sizes(&[SizeSpec::L2, SizeSpec::Dram])
-        .variant_sizes(&[SizeSpec::L2, SizeSpec::Dram])
-}
-
-fn run_reference<T>(c: &mut Criterion, dtype: &str)
-where
-    T: BenchScalar + ComputeFor<candela::backend::CpuPure>,
-    StandardUniform: Distribution<T>,
-{
-    for op in [Bin::Add, Bin::Sub, Bin::Mul, Bin::Div] {
-        let mut g = group(c, &format!("binary/{}", op.name()), Tier::Fast);
-        let cfg = contig_cfg();
-
-        let scalar = move |inputs: &[&[T]], out: &mut [T]| {
-            let (a, b) = (inputs[0], inputs[1]);
-            match op {
-                Bin::Add => {
-                    for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
-                        *o = *x + *y;
-                    }
-                }
-                Bin::Sub => {
-                    for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
-                        *o = *x - *y;
-                    }
-                }
-                Bin::Mul => {
-                    for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
-                        *o = *x * *y;
-                    }
-                }
-                Bin::Div => {
-                    for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
-                        *o = *x / *y;
-                    }
-                }
+/// The `base` kernel: one plain loop per op, the match outside the loop so
+/// the loop body is a single arithmetic op.
+fn scalar_zip<T: BenchScalar>(op: Bin, a: &[T], b: &[T], out: &mut [T]) {
+    match op {
+        Bin::Add => {
+            for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
+                *o = *x + *y;
             }
-        };
-
-        bench_reference_pair(&mut g, dtype, &cfg, builder::<T, _>(op), scalar);
-        bench_reference(
-            &mut g,
-            &format!("simd/{dtype}"),
-            &cfg,
-            builder::<T, _>(op),
-            Alloc::Fresh,
-            move |inputs: &[&[T]], out: &mut [T]| T::simd_zip(inputs[0], inputs[1], out, op.simd()),
-        );
-        g.finish();
+        }
+        Bin::Sub => {
+            for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
+                *o = *x - *y;
+            }
+        }
+        Bin::Mul => {
+            for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
+                *o = *x * *y;
+            }
+        }
+        Bin::Div => {
+            for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b)) {
+                *o = *x / *y;
+            }
+        }
     }
 }
 
-fn binary(c: &mut Criterion) {
-    bench_cells!(c, run);
-    run_reference::<f32>(c, "f32");
-    run_reference::<f64>(c, "f64");
-}
+pub fn register(s: &mut Suite) {
+    for op in Bin::ALL {
+        let g = s.group(format!("binary/{}", op.name()), Sweep::new(2).sizes(CACHE));
 
-criterion_group!(benches, binary);
+        for_cells!(|T, B, cell| {
+            g.skeleton(cell, move |x| match op {
+                Bin::Add => &x[0] + &x[1],
+                Bin::Sub => &x[0] - &x[1],
+                Bin::Mul => &x[0] * &x[1],
+                Bin::Div => &x[0] / &x[1],
+            })
+            .and_reuse();
+        });
+
+        for_dtypes!(|T, dtype| {
+            g.custom(dtype, "base", move |ins, out| {
+                scalar_zip::<T>(op, ins[0].data(), ins[1].data(), out)
+            })
+            .and_reuse();
+            g.custom(dtype, "simd", move |ins, out| {
+                T::simd_zip(ins[0].data(), ins[1].data(), out, op.simd())
+            });
+        });
+    }
+
+    let g = s.group(
+        "binary/add/layouts",
+        Sweep::new(2)
+            .shape(shape![N, 256])
+            .mixed([
+                [Variant::Contig, Variant::Contig],
+                [Variant::Step, Variant::Step],
+                [Variant::Padded, Variant::Padded],
+                [Variant::Transposed, Variant::Transposed],
+                [Variant::Contig, Variant::BcastOuter],
+                [Variant::Contig, Variant::BcastInner],
+            ])
+            .sizes([SizeSpec::L2, SizeSpec::Dram]),
+    );
+    for_cells!(|T, B, cell| {
+        g.skeleton(cell, |x| &x[0] + &x[1]);
+    });
+}

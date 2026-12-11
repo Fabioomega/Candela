@@ -1,12 +1,12 @@
-use candela::backend::{Backend, ComputeFor};
-use candela::skeleton::{Skeleton, SkeletonSlot};
-use candela::{Layout, Tensor};
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group};
-use rand::distr::{Distribution, StandardUniform};
-use std::hint::black_box;
+//! Matrix multiplication at explicit shapes: square, batched, a transposed
+//! right-hand side, and `a @ b + c` (fused into one `MatMulSum` node).
+//! Throughput is flops (`2·m·n·k·batch`).
 
-use crate::common::{ShapeCase, shape_cases};
-use crate::ops::{BenchScalar, Tier, bench_cells, group};
+use candela::Layout;
+use candela::backend::Backend;
+use criterion::Throughput;
+
+use crate::harness::{Case, Suite, Sweep, for_cells};
 
 const SQUARE: [usize; 3] = [128, 512, 2048];
 
@@ -14,155 +14,77 @@ fn flops(m: usize, n: usize, k: usize, batch: usize) -> Throughput {
     Throughput::Elements((2 * m * n * k * batch) as u64)
 }
 
-fn build_matmul<T, B>(layouts: &[Layout]) -> Skeleton<T, B>
-where
-    T: BenchScalar + ComputeFor<B>,
-    B: Backend,
-{
-    let a: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[0].clone());
-    let b: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[1].clone());
-    a.matmul(&b).unwrap().into_skeleton(&[a, b]).unwrap()
+fn square_cases() -> Sweep {
+    Sweep::cases(SQUARE.map(|n| {
+        Case::new(format!("{n}x{n}x{n}"), vec![Layout::new([n, n]), Layout::new([n, n])])
+            .throughput(flops(n, n, n, 1))
+    }))
 }
 
-/// `a @ b + c`, which fusion rewrites into one `MatMulSum` node.
-fn build_matmul_sum<T, B>(layouts: &[Layout]) -> Skeleton<T, B>
-where
-    T: BenchScalar + ComputeFor<B>,
-    B: Backend,
-{
-    let a: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[0].clone());
-    let b: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[1].clone());
-    let c: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[2].clone());
-    (a.matmul(&b).unwrap() + &c)
-        .into_skeleton(&[a, b, c])
-        .unwrap()
+fn batched_cases() -> Sweep {
+    Sweep::cases([(32usize, 128usize), (8, 512)].map(|(batch, n)| {
+        Case::new(
+            format!("{batch}x{n}x{n}x{n}"),
+            vec![Layout::new([batch, n, n]), Layout::new([batch, n, n])],
+        )
+        .throughput(flops(n, n, n, batch))
+    }))
 }
 
-fn square_cases() -> Vec<ShapeCase> {
-    SQUARE
-        .iter()
-        .map(|&n| ShapeCase {
-            label: format!("{n}x{n}x{n}"),
-            layouts: vec![Layout::new([n, n]), Layout::new([n, n])],
-            throughput: flops(n, n, n, 1),
-        })
-        .collect()
-}
-
-fn batched_cases() -> Vec<ShapeCase> {
-    [(32usize, 128usize), (8, 512)]
-        .iter()
-        .map(|&(batch, n)| ShapeCase {
-            label: format!("{batch}x{n}x{n}x{n}"),
-            layouts: vec![Layout::new([batch, n, n]), Layout::new([batch, n, n])],
-            throughput: flops(n, n, n, batch),
-        })
-        .collect()
-}
-
-fn transposed_cases() -> Vec<ShapeCase> {
-    SQUARE
-        .iter()
-        .map(|&n| ShapeCase {
-            label: format!("{n}x{n}x{n}"),
-            layouts: vec![
+fn transposed_cases() -> Sweep {
+    Sweep::cases(SQUARE.map(|n| {
+        Case::new(
+            format!("{n}x{n}x{n}"),
+            vec![
                 Layout::new([n, n]),
                 Layout::from_strided(&[n, n], &[1, n as i32], 0),
             ],
-            throughput: flops(n, n, n, 1),
-        })
-        .collect()
+        )
+        .throughput(flops(n, n, n, 1))
+    }))
 }
 
-fn matmul_sum_cases() -> Vec<ShapeCase> {
-    SQUARE
-        .iter()
-        .map(|&n| ShapeCase {
-            label: format!("{n}x{n}x{n}"),
-            layouts: vec![
-                Layout::new([n, n]),
-                Layout::new([n, n]),
-                Layout::new([n, n]),
-            ],
-            throughput: flops(n, n, n, 1),
-        })
-        .collect()
+fn matmul_sum_cases() -> Sweep {
+    Sweep::cases(SQUARE.map(|n| {
+        Case::new(
+            format!("{n}x{n}x{n}"),
+            vec![Layout::new([n, n]), Layout::new([n, n]), Layout::new([n, n])],
+        )
+        .throughput(flops(n, n, n, 1))
+    }))
 }
 
-fn run_shapes<T, B, F>(
-    c: &mut Criterion,
-    name: &str,
-    cell: &str,
-    specs: &[ShapeCase],
-    builder: F,
-    report: bool,
-) where
-    T: BenchScalar + ComputeFor<B>,
-    StandardUniform: Distribution<T>,
-    B: Backend,
-    F: Fn(&[Layout]) -> Skeleton<T, B>,
-{
-    let mut g = group(c, name, Tier::Heavy);
-    for case in shape_cases::<T, B, F>(specs, builder) {
-        if report {
-            let m = case.skeleton.memory_report();
-            eprintln!(
-                "[{name}] {cell} {}: arena={}B output={}B captured={}B",
-                case.label, m.arena_bytes, m.output_bytes, m.captured_bytes
+pub fn register(s: &mut Suite) {
+    let g = s.group("matmul/square", square_cases());
+    g.heavy();
+    for_cells!(|T, B, cell| {
+        g.skeleton(cell, |x| x[0].matmul(&x[1]).unwrap());
+    });
+
+    let g = s.group("matmul/batched", batched_cases());
+    g.heavy();
+    for_cells!(|T, B, cell| {
+        g.skeleton(cell, |x| x[0].matmul(&x[1]).unwrap());
+    });
+
+    let g = s.group("matmul/transposed_b", transposed_cases());
+    g.heavy();
+    for_cells!(|T, B, cell| {
+        let mut line = g.skeleton(cell, |x| x[0].matmul(&x[1]).unwrap());
+        // A backend that takes arbitrary strides must reach the kernel with
+        // the transposed view intact; a copy would make this group measure
+        // copy + matmul.
+        if B::SUPPORTS_NON_CONTIGUOUS_MATMUL {
+            line.expect_memory(
+                |m| m.arena_bytes == 0 && m.captured_bytes == 0,
+                "the transposed right-hand side reaches the kernel without a copy",
             );
         }
+    });
 
-        g.throughput(case.throughput.clone());
-        let refs: Vec<&Tensor<T, B>> = case.inputs.iter().collect();
-        g.bench_function(BenchmarkId::new(cell, &case.label), |bencher| {
-            bencher.iter(|| case.skeleton.run(black_box(&refs)).unwrap());
-        });
-    }
-    g.finish();
+    let g = s.group("matmul/matmul_sum", matmul_sum_cases());
+    g.heavy();
+    for_cells!(|T, B, cell| {
+        g.skeleton(cell, |x| x[0].matmul(&x[1]).unwrap() + &x[2]);
+    });
 }
-
-fn run<T, B>(c: &mut Criterion, cell: &str)
-where
-    T: BenchScalar + ComputeFor<B>,
-    StandardUniform: Distribution<T>,
-    B: Backend,
-{
-    run_shapes::<T, B, _>(
-        c,
-        "matmul/square",
-        cell,
-        &square_cases(),
-        build_matmul::<T, B>,
-        false,
-    );
-    run_shapes::<T, B, _>(
-        c,
-        "matmul/batched",
-        cell,
-        &batched_cases(),
-        build_matmul::<T, B>,
-        false,
-    );
-    run_shapes::<T, B, _>(
-        c,
-        "matmul/transposed_b",
-        cell,
-        &transposed_cases(),
-        build_matmul::<T, B>,
-        true,
-    );
-    run_shapes::<T, B, _>(
-        c,
-        "matmul/matmul_sum",
-        cell,
-        &matmul_sum_cases(),
-        build_matmul_sum::<T, B>,
-        false,
-    );
-}
-
-fn matmul(c: &mut Criterion) {
-    bench_cells!(c, run);
-}
-
-criterion_group!(benches, matmul);

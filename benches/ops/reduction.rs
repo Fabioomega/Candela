@@ -1,16 +1,28 @@
-use candela::Layout;
-use candela::backend::{Backend, ComputeFor};
-use candela::skeleton::{Skeleton, SkeletonSlot};
-use criterion::{Criterion, criterion_group};
-use rand::distr::{Distribution, StandardUniform};
+//! Reductions, each over the whole tensor (`reduce/<op>`) and along an axis
+//! (`reduce/<op>_axis_inner`, `reduce/<op>_axis_outer`). Every one of them
+//! also gets:
+//!
+//! - `<group>/layouts`: what padded, strided and transposed inputs cost;
+//! - `<group>/width/<L2|DRAM>` (sum and max): the row width `W` of a
+//!   `[N, W]` input walked at a fixed size. For the full reduction the memory
+//!   is the same contiguous run at every `W`, so any slope in that curve is
+//!   iteration overhead, not work.
 
-use crate::common::{FillConfig, ShapePolicy, SizeSpec, Variant, bench_fill};
-use crate::ops::{
-    Alloc, BenchScalar, SimdReduce, Tier, bench_cells, bench_reference, bench_reference_pair,
-    bench_reference_reduce, group,
+use candela::backend::{Backend, ComputeFor};
+use candela::skeleton::{SkeletonPromise, SkeletonSlot};
+
+use crate::harness::{
+    Baseline, BenchScalar, CACHE, SimdReduce, SizeSpec, Suite, Sweep, Variant, for_cells,
+    for_dtypes, shape,
 };
 
+/// Row width of the axis reductions.
 const INNER: usize = 1024;
+
+/// Row widths of the width sweeps: an extent-1 inner axis, tiny rows, one
+/// f32x16 vector, a worst-case SIMD tail, the default, wide rows, a few huge
+/// rows.
+const WIDTHS: [usize; 8] = [1, 3, 16, 64, 1023, 1024, 4096, 65536];
 
 #[derive(Clone, Copy)]
 enum Red {
@@ -19,9 +31,9 @@ enum Red {
     Max,
 }
 
-const REDS: [Red; 3] = [Red::Sum, Red::Mean, Red::Max];
-
 impl Red {
+    const ALL: [Red; 3] = [Red::Sum, Red::Mean, Red::Max];
+
     fn name(self) -> &'static str {
         match self {
             Red::Sum => "sum",
@@ -31,7 +43,7 @@ impl Red {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Axis {
     /// `axis = -1`: each output gathers one contiguous run.
     Along,
@@ -55,151 +67,123 @@ impl Axis {
     }
 }
 
-fn build_full<T, B>(red: Red) -> impl Fn(&[Layout]) -> Skeleton<T, B> + Copy
+pub fn register(s: &mut Suite) {
+    for red in Red::ALL {
+        for axis in [None, Some(Axis::Along), Some(Axis::Across)] {
+            match axis {
+                None => full(s, red),
+                Some(axis) => along_axis(s, red, axis),
+            }
+            layouts(s, red, axis);
+            // Mean has the kernel shape of sum plus a scale; no new answer.
+            if !matches!(red, Red::Mean) {
+                widths(s, red, axis);
+            }
+        }
+    }
+}
+
+/// `reduce/sum`, `reduce/sum_axis_inner`, ...
+fn group_name(red: Red, axis: Option<Axis>) -> String {
+    match axis {
+        None => format!("reduce/{}", red.name()),
+        Some(axis) => format!("reduce/{}_axis_{}", red.name(), axis.name()),
+    }
+}
+
+/// The skeleton side of every reduction group: `red` over the whole tensor
+/// (`axis = None`) or along `axis`, dropping the reduced axis.
+fn reduce<T, B>(red: Red, axis: Option<Axis>, x: &SkeletonSlot<T, B>) -> SkeletonPromise<T, B>
 where
     T: BenchScalar + ComputeFor<B>,
     B: Backend,
 {
-    move |layouts: &[Layout]| {
-        let x: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[0].clone());
-        let out = match red {
-            Red::Sum => x.sum(),
-            Red::Mean => x.mean(),
-            Red::Max => x.max(),
-        };
-        out.into_skeleton(std::slice::from_ref(&x)).unwrap()
+    match (red, axis) {
+        (Red::Sum, None) => x.sum(),
+        (Red::Mean, None) => x.mean(),
+        (Red::Max, None) => x.max(),
+        (Red::Sum, Some(a)) => x.sum_axis(a.index(), false).unwrap(),
+        (Red::Mean, Some(a)) => x.mean_axis(a.index(), false).unwrap(),
+        (Red::Max, Some(a)) => x.max_axis(a.index(), false).unwrap(),
     }
 }
 
-fn build_axis<T, B>(red: Red, axis: Axis) -> impl Fn(&[Layout]) -> Skeleton<T, B> + Copy
-where
-    T: BenchScalar + ComputeFor<B>,
-    B: Backend,
-{
-    move |layouts: &[Layout]| {
-        let x: SkeletonSlot<T, B> = SkeletonSlot::new(layouts[0].clone());
-        let a = axis.index();
-        let out = match red {
-            Red::Sum => x.sum_axis(a, false).unwrap(),
-            Red::Mean => x.mean_axis(a, false).unwrap(),
-            Red::Max => x.max_axis(a, false).unwrap(),
-        };
-        out.into_skeleton(std::slice::from_ref(&x)).unwrap()
+/// What each layout costs, per element, against contiguous input.
+fn layouts(s: &mut Suite, red: Red, axis: Option<Axis>) {
+    let sweep = Sweep::new(1)
+        .shape(shape![N, INNER])
+        .layouts([
+            Variant::Contig,
+            Variant::Padded,
+            Variant::Step,
+            Variant::Transposed,
+        ])
+        .sizes([SizeSpec::L2, SizeSpec::Dram]);
+    let g = s.group(format!("{}/layouts", group_name(red, axis)), sweep);
+    for_cells!(|T, B, cell| {
+        g.skeleton(cell, move |x| reduce(red, axis, &x[0]));
+    });
+}
+
+/// Row width walked at a fixed size, per element against `W = 1024`.
+fn widths(s: &mut Suite, red: Red, axis: Option<Axis>) {
+    for size in [SizeSpec::L2, SizeSpec::Dram] {
+        let name = format!("{}/width/{}", group_name(red, axis), size.label());
+        let g = s.group(name, Sweep::new(1).size(size).vary(shape![N, W], WIDTHS));
+        g.baseline(Baseline::Param("1024"));
+        for_cells!(|T, B, cell| {
+            g.skeleton(cell, move |x| reduce(red, axis, &x[0]));
+        });
     }
 }
 
-fn full_cfg() -> FillConfig {
-    FillConfig::new(1).variants(&[Variant::Contig]).sizes(&[
+/// The whole tensor down to one value. The output is a single element, so
+/// there is no buffer worth reusing and no `_reuse` line.
+fn full(s: &mut Suite, red: Red) {
+    let sweep = Sweep::new(1).sizes([
         SizeSpec::Elems(4096),
         SizeSpec::L1,
         SizeSpec::L2,
         SizeSpec::L3,
         SizeSpec::Dram,
-    ])
+    ]);
+
+    let g = s.group(format!("reduce/{}", red.name()), sweep);
+
+    for_cells!(|T, B, cell| {
+        g.skeleton(cell, move |x| reduce(red, None, &x[0]));
+    });
+    for_dtypes!(|T, dtype| {
+        g.custom(dtype, "base", move |ins, out| {
+            out[0] = fold_scalar::<T>(red, ins[0].data())
+        });
+        g.custom(dtype, "simd", move |ins, out| {
+            out[0] = fold_simd::<T>(red, ins[0].data())
+        });
+    });
 }
 
-fn axis_cfg() -> FillConfig {
-    FillConfig::new(1)
-        .shape(ShapePolicy::Rows { inner: INNER })
-        .variants(&[Variant::Contig])
-        .sizes(&[SizeSpec::L1, SizeSpec::L2, SizeSpec::L3, SizeSpec::Dram])
-}
+fn along_axis(s: &mut Suite, red: Red, axis: Axis) {
+    let name = format!("reduce/{}_axis_{}", red.name(), axis.name());
+    let g = s.group(name, Sweep::new(1).shape(shape![N, INNER]).sizes(CACHE));
 
-fn axis_layout_cfg() -> FillConfig {
-    FillConfig::new(1)
-        .shape(ShapePolicy::Rows { inner: INNER })
-        .variants(&[Variant::Contig, Variant::Padded, Variant::Step])
-        .sizes(&[SizeSpec::L2, SizeSpec::Dram])
-        .variant_sizes(&[SizeSpec::L2, SizeSpec::Dram])
-}
-
-fn run<T, B>(c: &mut Criterion, cell: &str)
-where
-    T: BenchScalar + ComputeFor<B>,
-    StandardUniform: Distribution<T>,
-    B: Backend,
-{
-    for red in REDS {
-        let mut g = group(c, &format!("reduce/{}", red.name()), Tier::Fast);
-        bench_fill(&mut g, cell, &full_cfg(), build_full::<T, B>(red));
-        g.finish();
-
-        for axis in [Axis::Along, Axis::Across] {
-            let name = format!("reduce/{}_axis_{}", red.name(), axis.name());
-            let mut g = group(c, &name, Tier::Fast);
-            bench_fill(&mut g, cell, &axis_cfg(), build_axis::<T, B>(red, axis));
-            g.finish();
-        }
-    }
-
-    let mut g = group(c, "reduce/sum_axis_inner_layouts", Tier::Fast);
-    bench_fill(
-        &mut g,
-        cell,
-        &axis_layout_cfg(),
-        build_axis::<T, B>(Red::Sum, Axis::Along),
-    );
-    g.finish();
-}
-
-fn run_reference<T>(c: &mut Criterion, dtype: &str)
-where
-    T: BenchScalar + ComputeFor<candela::backend::CpuPure>,
-    StandardUniform: Distribution<T>,
-{
-    for red in REDS {
-        let mut g = group(c, &format!("reduce/{}", red.name()), Tier::Fast);
-        let cfg = full_cfg();
-
-        bench_reference_reduce(
-            &mut g,
-            &format!("base/{dtype}"),
-            &cfg,
-            build_full::<T, _>(red),
-            move |src: &[T]| fold_scalar(red, src),
-        );
-        bench_reference_reduce(
-            &mut g,
-            &format!("simd/{dtype}"),
-            &cfg,
-            build_full::<T, _>(red),
-            move |src: &[T]| fold_simd(red, src),
-        );
-        g.finish();
-    }
-
-    for red in REDS {
-        for axis in [Axis::Along, Axis::Across] {
-            let name = format!("reduce/{}_axis_{}", red.name(), axis.name());
-            let mut g = group(c, &name, Tier::Fast);
-            let cfg = axis_cfg();
-
-            bench_reference_pair(
-                &mut g,
-                dtype,
-                &cfg,
-                build_axis::<T, _>(red, axis),
-                move |inputs: &[&[T]], out: &mut [T]| axis_kernel(red, axis, inputs[0], out),
-            );
-            g.finish();
-        }
-
-        let name = format!("reduce/{}_axis_inner", red.name());
-        let mut g = group(c, &name, Tier::Fast);
-        bench_reference(
-            &mut g,
-            &format!("simd/{dtype}"),
-            &axis_cfg(),
-            build_axis::<T, _>(red, Axis::Along),
-            Alloc::Fresh,
-            move |inputs: &[&[T]], out: &mut [T]| {
-                for (o, row) in out.iter_mut().zip(inputs[0].chunks_exact(INNER)) {
-                    *o = fold_simd(red, row);
+    for_cells!(|T, B, cell| {
+        g.skeleton(cell, move |x| reduce(red, Some(axis), &x[0]))
+            .and_reuse();
+    });
+    for_dtypes!(|T, dtype| {
+        g.custom(dtype, "base", move |ins, out| {
+            axis_kernel::<T>(red, axis, ins[0].data(), out)
+        })
+        .and_reuse();
+        if axis == Axis::Along {
+            g.custom(dtype, "simd", move |ins, out| {
+                for (o, row) in out.iter_mut().zip(ins[0].data().chunks_exact(INNER)) {
+                    *o = fold_simd::<T>(red, row);
                 }
-            },
-        );
-        g.finish();
-    }
+            });
+        }
+    });
 }
 
 fn fold_scalar<T: BenchScalar>(red: Red, src: &[T]) -> T {
@@ -260,11 +244,3 @@ fn axis_kernel<T: BenchScalar>(red: Red, axis: Axis, src: &[T], out: &mut [T]) {
         }
     }
 }
-
-fn reduction(c: &mut Criterion) {
-    bench_cells!(c, run);
-    run_reference::<f32>(c, "f32");
-    run_reference::<f64>(c, "f64");
-}
-
-criterion_group!(benches, reduction);
